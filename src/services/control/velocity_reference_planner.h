@@ -32,10 +32,8 @@ class VelocityReferencePlanner {
   const VelocityReferenceState& state() const { return state_; }
 
  private:
-  VelocityReferenceState updateLegacy(double user_velocity_mps, double dt_s,
-                                      double max_acceleration_mps2,
-                                      double max_deceleration_mps2,
-                                      double max_jerk_mps3);
+  VelocityReferenceState updateLegacy(double active_target, double dt, double limit,
+                                      double jerk_limit);
 
   VelocityReferenceState state_{};
   // Endpoint acceleration is the acceleration at the current reference
@@ -45,10 +43,4 @@ class VelocityReferencePlanner {
   // acceleration and clearing it one update later.
   double acceleration_command_mps2_ = 0.0;
   bool endpoint_continuity_enabled_ = true;
-  bool profile_active_ = false;
-  double profile_target_mps_ = 0.0;
-  double profile_elapsed_s_ = 0.0;
-  double profile_duration_s_ = 0.0;
-  double profile_start_velocity_mps_ = 0.0;
-  double profile_start_acceleration_mps2_ = 0.0;
 };

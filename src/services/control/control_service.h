@@ -26,8 +26,8 @@ inline constexpr char kControlServiceDoc[] =
     "$$ a_{raw} = a_{ref} + K_v(v_{ref} - v_{feedback}), \\quad "
     "a_{cmd} = \\mathrm{clamp}(a_{raw}, \\pm g\\tan(\\theta_{limit})) $$\n\n"
     "$$ \\theta_{sp} = \\mathrm{atan2}(a_{cmd},g) + \\theta_{COM} $$\n\n"
-    "The optional adaptive COM learner is disabled in the v1 configuration; fixed COM trim is "
-    "the only default trim input.\n\n"
+    "Fixed COM trim is added after motion limiting. The combined pitch target is clamped "
+    "before attitude feedback.\n\n"
     "The attitude controller uses independently configured state feedback at the robot-forward "
     "motor boundary:\n\n"
     "$$ u = K_{pitch}(\\theta-\\theta_{sp}) + K_{rate}\\dot{\\theta} "
@@ -37,7 +37,7 @@ inline constexpr char kControlServiceDoc[] =
     "terms are independently tunable and reported in telemetry. The attitude controller supplies "
     "a balance correction around nominal drive before final common limiting and turn allocation. "
     "Balance can therefore cancel or reverse drive. Motor output can "
-    "initially reduce or reverse to acquire lean. Faults clear dynamic state but preserve bounded "
+    "initially reduce or reverse to acquire lean. Faults clear dynamic state but preserve fixed "
     "COM trim. Telemetry reports the pitch-reference terms, target/post-slew/applied commands, "
     "feedback, saturation, and faults. In `actuator_saturation_flags`, bit 0 is left slew "
     "limiting and bit 1 is right slew limiting.";
@@ -77,6 +77,10 @@ using Subscribes = ipc::MsgList<MsgId::PhysicsTick, MsgId::ImuData, MsgId::Joyst
   // configuration or IPC.
   void setSimulationControllerEnabled(bool enabled) {
     core_.setSimulationControllerEnabled(enabled);
+  }
+
+  void enableMomentumRecoveryForSimulation() {
+    core_.enableMomentumRecoveryForSimulation();
   }
 
   // Provides the simulator with in-process canonical telemetry that is not

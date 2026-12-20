@@ -61,13 +61,13 @@ The architecture is divided into three logical areas:
 >
 > $$ \theta_{sp} = \mathrm{atan2}(a_{cmd},g) + \theta_{COM} $$
 >
-> The optional adaptive COM learner is disabled in the v1 configuration; fixed COM trim is the only default trim input.
+> Fixed COM trim is added after motion limiting. The combined pitch target is clamped before attitude feedback.
 >
 > The attitude controller uses independently configured state feedback at the robot-forward motor boundary:
 >
 > $$ u = K_{pitch}(\theta-\theta_{sp}) + K_{rate}\dot{\theta} + K_{accel}\ddot{\theta} $$
 >
-> The signs above account for the electrical/motor-boundary polarity; they are equivalent to the public negative-feedback form in the controller's internal rate convention. The explicit terms are independently tunable and reported in telemetry. The attitude controller supplies a balance correction around nominal drive before final common limiting and turn allocation. Balance can therefore cancel or reverse drive. Motor output can initially reduce or reverse to acquire lean. Faults clear dynamic state but preserve bounded COM trim. Telemetry reports the pitch-reference terms, target/post-slew/applied commands, feedback, saturation, and faults. In `actuator_saturation_flags`, bit 0 is left slew limiting and bit 1 is right slew limiting.
+> The signs above account for the electrical/motor-boundary polarity; they are equivalent to the public negative-feedback form in the controller's internal rate convention. The explicit terms are independently tunable and reported in telemetry. The attitude controller supplies a balance correction around nominal drive before final common limiting and turn allocation. Balance can therefore cancel or reverse drive. Motor output can initially reduce or reverse to acquire lean. Faults clear dynamic state but preserve fixed COM trim. Telemetry reports the pitch-reference terms, target/post-slew/applied commands, feedback, saturation, and faults. In `actuator_saturation_flags`, bit 0 is left slew limiting and bit 1 is right slew limiting.
 
 - Publishes: `MotorTargets`, `SystemTelemetry`, `PidConfigStatus`
 - Subscribes: `PhysicsTick`, `ImuData`, `JoystickCommand`, `MotorFeedback`, `PidConfigOverride`

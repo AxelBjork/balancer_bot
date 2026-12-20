@@ -23,13 +23,10 @@ struct Config {
       static_cast<double>(commanded_steps_per_rev);
   static constexpr double meters_per_step =
       2.0 * M_PI * wheel_radius_m / steps_per_rev;
-  // Internal scheduler/controller implementation rail.  The checked-in
-  // controller configurations continue to use balance_max_sps=16000 while
-  // simulator experiments can explore the electrical plant above that
-  // nominal balance ceiling without changing the pulse/event representation.
+  // Internal pulse scheduler ceiling. The controller's balance_max_sps
+  // allocation and the electrical synchronization limit are separate.
   static constexpr double max_step_rate_sps = 64000.0;
-  // The checked-in v12 configs deliberately retain this lower balance limit;
-  // it is the fixed comparison surface for controller tuning.
+  // Historical comparison surface for tuning. The active limit comes from the PID file.
   static constexpr double nominal_balance_max_sps = 16000.0;
 
   // ========= IMU =========

@@ -1,0 +1,311 @@
+{
+  "profile": "StepperPhaseElectrical",
+  "suite": "acceptance",
+  "sample_hz": 400,
+  "pid_sha256": "9d98abc9ac6f9f439659b72f3a47d461b653e57634adb90ab72fefe8fda55dcc",
+  "binary_sha256": "ed3c585da8e14bc8d3c3cc547481b12fdc4803a8e7223740bdf4dc75a0ce7c8d",
+  "source": "build/benchmark/final-acceptance/summary.json from tools/benchmark_simulator.py --suite acceptance --strict --pid tests/data/stepper_authority_pid.conf (GCC 11.4, Linux x86_64, Release)",
+  "transformation": "Retain scenarios, failures, selected performance metrics and SHA-256 of each 400 Hz timeline.csv before controller simplification.",
+  "results": {
+    "bias_+1.5_0.1_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -0.0, "com_deg": 1.5, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": -0.0, "mode": "drive", "name": "bias_+1.5_0.1_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -0.1, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": -0.09140954206161232, "tracking": 0.9140954206161231, "stop_s": 0.3874999999999993, "stop_excursion_m": 0.03240962159999983, "rebound_mps": 0.0430676608211, "tail_com_rms_deg": 0.3669562211051426, "tail_rms_velocity_mps": 0.007624472398692489, "travel_span_m": 1.058805312754},
+      "timeline_sha256": "068963b1c2261aa2aa684957a650831db5b38238d40a1b5722f870e487c19d5e"
+    },
+    "bias_+1.5_0.1_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": 1.5, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": 0.0, "mode": "drive", "name": "bias_+1.5_0.1_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 0.1, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": 0.09915866840791225, "tracking": 0.9915866840791224, "stop_s": 0.3200000000000003, "stop_excursion_m": 0.07083529245999998, "rebound_mps": 0.0353967331247, "tail_com_rms_deg": 0.5016497975065128, "tail_rms_velocity_mps": 0.00787811660651522, "travel_span_m": 1.23874760857},
+      "timeline_sha256": "3cc3c0025c7333d513fc0cd141de94a6f186a1424da22ead33dee48013bfcc49"
+    },
+    "bias_+1.5_1.5_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -0.0, "com_deg": 1.5, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": -0.0, "mode": "drive", "name": "bias_+1.5_1.5_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -1.5, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": -1.4785625234699333, "tracking": 0.9857083489799555, "stop_s": 3.4150000000000027, "stop_excursion_m": 1.092848935100001, "rebound_mps": 0.096000221107, "tail_com_rms_deg": 0.20318582237605748, "tail_rms_velocity_mps": 0.007229784381721453, "travel_span_m": 17.3945919231607},
+      "timeline_sha256": "9a6d1b77d069239aa80d530b03b3726797bd23839ea2837b18e7fdf9e2eb0785"
+    },
+    "bias_+1.5_1.5_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": 1.5, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": 0.0, "mode": "drive", "name": "bias_+1.5_1.5_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 1.5, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": 1.48586972585095, "tracking": 0.9905798172339666, "stop_s": 3.6625000000000014, "stop_excursion_m": 1.143870356299999, "rebound_mps": 0.0872880683499, "tail_com_rms_deg": 0.7351419373567942, "tail_rms_velocity_mps": 0.009323066485423278, "travel_span_m": 17.5848450897},
+      "timeline_sha256": "8fe293356f2345a9e029ff8b6cf352982e4c9577db929f440b0621d19fe36ab3"
+    },
+    "bias_-1.5_0.1_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -0.0, "com_deg": -1.5, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": -0.0, "mode": "drive", "name": "bias_-1.5_0.1_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -0.1, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": -0.09915866840791225, "tracking": 0.9915866840791224, "stop_s": 0.3200000000000003, "stop_excursion_m": 0.07083529245999998, "rebound_mps": 0.0353967331247, "tail_com_rms_deg": 0.5016497975065128, "tail_rms_velocity_mps": 0.00787811660651522, "travel_span_m": 1.23874760857},
+      "timeline_sha256": "532deed9f6138e2197d2436e5c4a332dac473ec111c4bd5d5d0d80f932f355a1"
+    },
+    "bias_-1.5_0.1_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": -1.5, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": 0.0, "mode": "drive", "name": "bias_-1.5_0.1_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 0.1, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": 0.09140954206161232, "tracking": 0.9140954206161231, "stop_s": 0.3874999999999993, "stop_excursion_m": 0.03240962159999983, "rebound_mps": 0.0430676608211, "tail_com_rms_deg": 0.3669562211051426, "tail_rms_velocity_mps": 0.007624472398692489, "travel_span_m": 1.058805312754},
+      "timeline_sha256": "886a9e4d4fa7cd84b5b3681a856a3da947a5a51b16b1e1615319a90699e80a03"
+    },
+    "bias_-1.5_1.5_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -0.0, "com_deg": -1.5, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": -0.0, "mode": "drive", "name": "bias_-1.5_1.5_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -1.5, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": -1.48586972585095, "tracking": 0.9905798172339666, "stop_s": 3.6625000000000014, "stop_excursion_m": 1.143870356299999, "rebound_mps": 0.0872880683499, "tail_com_rms_deg": 0.7351419373567942, "tail_rms_velocity_mps": 0.009323066485423278, "travel_span_m": 17.5848450897},
+      "timeline_sha256": "c2d6f2d2c84f3013b6be0fbd2394449b94b7c4d9c9419a2798650cda195c30d2"
+    },
+    "bias_-1.5_1.5_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": -1.5, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": 0.0, "mode": "drive", "name": "bias_-1.5_1.5_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 1.5, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": 1.4785625234699333, "tracking": 0.9857083489799555, "stop_s": 3.4150000000000027, "stop_excursion_m": 1.092848935100001, "rebound_mps": 0.096000221107, "tail_com_rms_deg": 0.20318582237605748, "tail_rms_velocity_mps": 0.007229784381721453, "travel_span_m": 17.3945919231607},
+      "timeline_sha256": "6f868b9505721e44c2fffada20a4c14275f77881c6e26501251c60093311b0e6"
+    },
+    "drive_0.05_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": -0.0, "mode": "drive", "name": "drive_0.05_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -0.05, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": -0.045711278929428674, "tracking": 0.9142255785885735, "stop_s": 0.41999999999999993, "stop_excursion_m": 0.03358054910499997, "rebound_mps": 0.0284007953183, "tail_com_rms_deg": 0.1806684189956948, "tail_rms_velocity_mps": 0.007025340967035058, "travel_span_m": 0.54352860067463},
+      "timeline_sha256": "4e07907d01e998b3dfe0a34e91462f4cff0cc4f245038e105e9023d01678fc66"
+    },
+    "drive_0.05_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": 0.0, "mode": "drive", "name": "drive_0.05_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 0.05, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": 0.045711278929428674, "tracking": 0.9142255785885735, "stop_s": 0.41999999999999993, "stop_excursion_m": 0.03358054910499997, "rebound_mps": 0.0284007953183, "tail_com_rms_deg": 0.1806684189956948, "tail_rms_velocity_mps": 0.007025340967035058, "travel_span_m": 0.54352860067463},
+      "timeline_sha256": "ab14524d1c968a34e893f7e384d732fc153f407efdb82c38033d42c5103844f9"
+    },
+    "drive_0.15_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": -0.0, "mode": "drive", "name": "drive_0.15_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -0.15, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": -0.1450147889346375, "tracking": 0.9667652595642501, "stop_s": 0.46749999999999936, "stop_excursion_m": 0.06151202807000011, "rebound_mps": 0.0471712632099, "tail_com_rms_deg": 0.19868252078883983, "tail_rms_velocity_mps": 0.006940157605332436, "travel_span_m": 1.73146798122678},
+      "timeline_sha256": "9fa9c2b81c5d6535e7d12790189d1c1dd8380640a4423bd8ad8ee762282b2c75"
+    },
+    "drive_0.15_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": 0.0, "mode": "drive", "name": "drive_0.15_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 0.15, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": 0.1450147889346375, "tracking": 0.9667652595642501, "stop_s": 0.46749999999999936, "stop_excursion_m": 0.06151202807000011, "rebound_mps": 0.0471712632099, "tail_com_rms_deg": 0.19868252078883983, "tail_rms_velocity_mps": 0.006940157605332436, "travel_span_m": 1.73146798122678},
+      "timeline_sha256": "59fbcbbcd26e7cac59048dfe7839abfb62d79c2662ee67ca1005ca044efd5ac3"
+    },
+    "drive_0.5_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": -0.0, "mode": "drive", "name": "drive_0.5_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -0.5, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": -0.49119973115386834, "tracking": 0.9823994623077367, "stop_s": 1.1199999999999992, "stop_excursion_m": 0.2209964196500005, "rebound_mps": 0.10194962935, "tail_com_rms_deg": 0.238748416924267, "tail_rms_velocity_mps": 0.007343101541345973, "travel_span_m": 5.87680252440678},
+      "timeline_sha256": "ac0b0b69f86d1061464b1bc33c1237ae0fb2f06306b47cdc59035319d6184b93"
+    },
+    "drive_0.5_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": 0.0, "mode": "drive", "name": "drive_0.5_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 0.5, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": 0.49119973115386834, "tracking": 0.9823994623077367, "stop_s": 1.1199999999999992, "stop_excursion_m": 0.2209964196500005, "rebound_mps": 0.10194962935, "tail_com_rms_deg": 0.238748416924267, "tail_rms_velocity_mps": 0.007343101541345973, "travel_span_m": 5.87680252440678},
+      "timeline_sha256": "c5b2214081a912b575abceb5ca70a3ff8e130e5475f4c25d7b613e197580d8f0"
+    },
+    "drive_1.5_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": -0.0, "mode": "drive", "name": "drive_1.5_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -1.5, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": -1.4821279482503666, "tracking": 0.9880852988335778, "stop_s": 3.5425000000000004, "stop_excursion_m": 1.1178951240000004, "rebound_mps": 0.0879711677041, "tail_com_rms_deg": 0.3592882871544349, "tail_rms_velocity_mps": 0.007632204102505779, "travel_span_m": 17.48337009366678},
+      "timeline_sha256": "d93d6f04d4c225e0fcb441204f90780884ecdb588e501483326b21881355a237"
+    },
+    "drive_1.5_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": 0.0, "mode": "drive", "name": "drive_1.5_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 1.5, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": 1.4821279482503666, "tracking": 0.9880852988335778, "stop_s": 3.5425000000000004, "stop_excursion_m": 1.1178951240000004, "rebound_mps": 0.0879711677041, "tail_com_rms_deg": 0.3592882871544349, "tail_rms_velocity_mps": 0.007632204102505779, "travel_span_m": 17.48337009366678},
+      "timeline_sha256": "c1ad350e0c6b9290d5319767ffe5101afdc112f3018ef6904548cbf6019748b2"
+    },
+    "drive_1_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": -0.0, "mode": "drive", "name": "drive_1_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -1.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": -0.9877956471974848, "tracking": 0.9877956471974848, "stop_s": 2.267500000000002, "stop_excursion_m": 0.5831634870999984, "rebound_mps": 0.11635033903, "tail_com_rms_deg": 0.2793571096427404, "tail_rms_velocity_mps": 0.007305480484994964, "travel_span_m": 11.728974444666779},
+      "timeline_sha256": "9d773d6da82b87e2adb5e9e8a79a2cbdb78adbffed5132eb55f35c25b998ec60"
+    },
+    "drive_1_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": 0.0, "mode": "drive", "name": "drive_1_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 1.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": 0.9877956471974848, "tracking": 0.9877956471974848, "stop_s": 2.267500000000002, "stop_excursion_m": 0.5831634870999984, "rebound_mps": 0.11635033903, "tail_com_rms_deg": 0.2793571096427404, "tail_rms_velocity_mps": 0.007305480484994964, "travel_span_m": 11.728974444666779},
+      "timeline_sha256": "f5682b4bf9325fa18311a985060ba7e7ac217ad0dfd17d1f55d3e2631770f617"
+    },
+    "drive_noise_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": -0.0, "mode": "drive_noise", "name": "drive_noise_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -1.5, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": -1.4818429819714751, "tracking": 0.9878953213143168, "stop_s": 3.427500000000002, "stop_excursion_m": 1.1196899697999996, "rebound_mps": 0.0874373824071, "tail_com_rms_deg": 0.29043555854907854, "tail_rms_velocity_mps": 0.00761284436868465, "travel_span_m": 17.48525871168931},
+      "timeline_sha256": "290d6bec30ba834ad52951e642c2a24919f6ca694e95ab91ad60aaf41902f97f"
+    },
+    "drive_noise_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": 0.0, "mode": "drive_noise", "name": "drive_noise_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 1.5, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": 1.4826829278903835, "tracking": 0.9884552852602556, "stop_s": 5.807500000000001, "stop_excursion_m": 1.1235900941000025, "rebound_mps": 0.08789217243, "tail_com_rms_deg": 0.3517794379348331, "tail_rms_velocity_mps": 0.007794353012771083, "travel_span_m": 17.488937268034352},
+      "timeline_sha256": "10db87baaf2dc594caeaebd3002f41f896640ba526ff94639e83ec84c93120bf"
+    },
+    "moving_push_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": 0.5, "mode": "drive", "name": "moving_push_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -1.5, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": -1.4803424361629751, "tracking": 0.9868949574419834, "stop_s": 3.2699999999999996, "stop_excursion_m": 1.1228246595000009, "rebound_mps": 0.0810273056812, "push_recovery_s": 0.9100000000000001, "tail_com_rms_deg": 0.34661812805010755, "tail_rms_velocity_mps": 0.007895148294471353, "travel_span_m": 17.482932656866783},
+      "timeline_sha256": "1465d90ada0548bdf05ae153c8d6b254b67adac83ce9c2dd78d23ba900e57d6c"
+    },
+    "moving_push_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": -0.5, "mode": "drive", "name": "moving_push_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 1.5, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": 1.4803424361629751, "tracking": 0.9868949574419834, "stop_s": 3.2699999999999996, "stop_excursion_m": 1.1228246595000009, "rebound_mps": 0.0810273056812, "push_recovery_s": 0.9100000000000001, "tail_com_rms_deg": 0.34661812805010755, "tail_rms_velocity_mps": 0.007895148294471353, "travel_span_m": 17.482932656866783},
+      "timeline_sha256": "cb8e2804e876529c57a65a9aba553cd6a1d72948eb18d42f860ca903d03399cb"
+    },
+    "neutral": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 30, "force_n": 0.0, "mode": "balance", "name": "neutral", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.0, "tail_rms_velocity_mps": 0.0, "travel_span_m": 0.0},
+      "timeline_sha256": "fb58c8ee83cc15456216a9504564a90d5a2f358dea46e6e95d7aa3608a54d664"
+    },
+    "neutral_noise": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 30, "force_n": 0.0, "mode": "noise", "name": "neutral_noise", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.19705229882943243, "tail_rms_velocity_mps": 0.0075673936748125, "travel_span_m": 0.0020891957270550003},
+      "timeline_sha256": "10c818f706e5b8dcb9bd8843ac686653d89f05f54c31377dfe5040851f00e1c9"
+    },
+    "noise_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -67, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 23, "force_n": -0.0, "mode": "brace_noise", "name": "noise_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.17925643719616982, "tail_rms_velocity_mps": 0.007133449407705804, "upright_s": 0.8674999999999997, "stable_s": 9.002500000000001, "launch_mps": 1.46242689944, "travel_span_m": 0.480435265093},
+      "timeline_sha256": "81c47170b0a65948b966c6dba30804b3bf5e898421221860e9fe20dfc4809661"
+    },
+    "noise_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 67, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 23, "force_n": 0.0, "mode": "brace_noise", "name": "noise_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.21525022878079136, "tail_rms_velocity_mps": 0.007238940410614052, "upright_s": 0.8674999999999997, "stable_s": 7.922499999999999, "launch_mps": -1.46242689944, "travel_span_m": 0.480435265093},
+      "timeline_sha256": "0c8d15e19d1a6ff368d3948aec25943de6b42363ff34fae22cf399cc6929eb23"
+    },
+    "push_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": -0.5, "mode": "balance", "name": "push_neg", "push_s": 3, "release_s": 14.0, "runup_sps": 0.0, "speed": -0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"push_recovery_s": 0.5, "tail_com_rms_deg": 0.16787013965619837, "tail_rms_velocity_mps": 0.006880042334978947, "travel_span_m": 0.00772859872248},
+      "timeline_sha256": "06251f226c77f8c3bd441d8b868959ee0dc06b4ca513a6e4a5d7b46cd593c071"
+    },
+    "push_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": 0.5, "mode": "balance", "name": "push_pos", "push_s": 3, "release_s": 14.0, "runup_sps": 0.0, "speed": 0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"push_recovery_s": 0.5, "tail_com_rms_deg": 0.16787013965619837, "tail_rms_velocity_mps": 0.006880042334978947, "travel_span_m": 0.00772859872248},
+      "timeline_sha256": "6952b0148b98b37c13b5ef8ffc1f6643a4612377c3fda43edddd29b30846c549"
+    },
+    "ramp_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": -0.0, "mode": "ramp", "name": "ramp_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -0.5, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": -0.4914562008399875, "tracking": 0.982912401679975, "stop_s": 0.8699999999999992, "stop_excursion_m": 0.22117281809999945, "rebound_mps": 0.108561562713, "tail_com_rms_deg": 0.21388682030718623, "tail_rms_velocity_mps": 0.0073493573167159555, "travel_span_m": 5.47576125712437},
+      "timeline_sha256": "9cadd2321fa6904cbf184720c14c4819941dbee7b0116a91bc7141bf9e2ccea9"
+    },
+    "ramp_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": 0.0, "mode": "ramp", "name": "ramp_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 0.5, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": 0.4914562008399875, "tracking": 0.982912401679975, "stop_s": 0.8699999999999992, "stop_excursion_m": 0.22117281809999945, "rebound_mps": 0.108561562713, "tail_com_rms_deg": 0.21388682030718623, "tail_rms_velocity_mps": 0.0073493573167159555, "travel_span_m": 5.47576125712437},
+      "timeline_sha256": "7d98a065733b261bb8ea9b784bd20eaeb075539b26204b07219a1e7386107bbb"
+    },
+    "reduced_grip_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": -0.0, "mode": "drive", "name": "reduced_grip_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -1.5, "traction": 0.5},
+      "failures": [],
+      "metrics": {"hold_mps": -1.4821279482503666, "tracking": 0.9880852988335778, "stop_s": 3.5425000000000004, "stop_excursion_m": 1.1178951240000004, "rebound_mps": 0.0879711677041, "tail_com_rms_deg": 0.3592882871544349, "tail_rms_velocity_mps": 0.007632204102505779, "travel_span_m": 17.48337009366678},
+      "timeline_sha256": "750910f37f001caca30cbfc8efb0494496e7dbc8b580fcf72bcba66999a2eaf8"
+    },
+    "reduced_grip_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": 0.0, "mode": "drive", "name": "reduced_grip_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 1.5, "traction": 0.5},
+      "failures": [],
+      "metrics": {"hold_mps": 1.4821279482503666, "tracking": 0.9880852988335778, "stop_s": 3.5425000000000004, "stop_excursion_m": 1.1178951240000004, "rebound_mps": 0.0879711677041, "tail_com_rms_deg": 0.3592882871544349, "tail_rms_velocity_mps": 0.007632204102505779, "travel_span_m": 17.48337009366678},
+      "timeline_sha256": "81cffda17675a60f2c165ec930841b2ab45473c6ec83aa2c5905116f95c57e13"
+    },
+    "rest_64_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -64, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 23, "force_n": -0.0, "mode": "brace", "name": "rest_64_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.1747236565992711, "tail_rms_velocity_mps": 0.0069659189401509065, "upright_s": 0.8849999999999998, "stable_s": 5.039999999999999, "launch_mps": 1.46244499774, "travel_span_m": 0.4831198949537},
+      "timeline_sha256": "d4905fdb9435d99db67976c5d90d79992755f956acf2d927f54da9d5578e3a23"
+    },
+    "rest_64_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 64, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 23, "force_n": 0.0, "mode": "brace", "name": "rest_64_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.1747236565992711, "tail_rms_velocity_mps": 0.0069659189401509065, "upright_s": 0.8849999999999998, "stable_s": 5.039999999999999, "launch_mps": -1.46244499774, "travel_span_m": 0.4831198949537},
+      "timeline_sha256": "74bad9ad08280a87d00ed17a994882e7e8f5ace5a55d186b87c2f2ad0f341c87"
+    },
+    "rest_65_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -65, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 23, "force_n": -0.0, "mode": "brace", "name": "rest_65_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.1683836054521915, "tail_rms_velocity_mps": 0.006934517092771755, "upright_s": 0.8599999999999994, "stable_s": 5.365, "launch_mps": 1.46243873886, "travel_span_m": 0.48222451643139996},
+      "timeline_sha256": "263db7fcc4eac87223bc725bd66570a469e1b294c1bf1db7c7532893bc99e251"
+    },
+    "rest_65_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 65, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 23, "force_n": 0.0, "mode": "brace", "name": "rest_65_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.1683836054521915, "tail_rms_velocity_mps": 0.006934517092771755, "upright_s": 0.8599999999999994, "stable_s": 5.365, "launch_mps": -1.46243873886, "travel_span_m": 0.48222451643139996},
+      "timeline_sha256": "5baaecfe7495a8bcc061b427b8d397618694d3bcb62771785c8c3dfc1ab2a5fa"
+    },
+    "rest_66_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -66, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 23, "force_n": -0.0, "mode": "brace", "name": "rest_66_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.17340677112247874, "tail_rms_velocity_mps": 0.0071545242687873255, "upright_s": 0.8450000000000006, "stable_s": 7.807500000000001, "launch_mps": 1.46243270005, "travel_span_m": 0.4813264544435},
+      "timeline_sha256": "0086df1c3682692f5f423e614423bf0613bf23baa50e2a5bf0d0e30942aee35d"
+    },
+    "rest_66_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 66, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 23, "force_n": 0.0, "mode": "brace", "name": "rest_66_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.17340677112247874, "tail_rms_velocity_mps": 0.0071545242687873255, "upright_s": 0.8450000000000006, "stable_s": 7.807500000000001, "launch_mps": -1.46243270005, "travel_span_m": 0.4813264544435},
+      "timeline_sha256": "c64126b9f5ab367720c5aa55a8191ff7a6543f67b7c7eb5de853f6c7757df650"
+    },
+    "rest_67_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -67, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 23, "force_n": -0.0, "mode": "brace", "name": "rest_67_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.180687352494568, "tail_rms_velocity_mps": 0.006918086209438832, "upright_s": 0.8674999999999997, "stable_s": 9.8975, "launch_mps": 1.46242689944, "travel_span_m": 0.480435265093},
+      "timeline_sha256": "ffd47ad959afcc11b0ec758a1f766289b8dfddb023458cfac445191271e727a2"
+    },
+    "rest_67_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 67, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 23, "force_n": 0.0, "mode": "brace", "name": "rest_67_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.180687352494568, "tail_rms_velocity_mps": 0.006918086209438832, "upright_s": 0.8674999999999997, "stable_s": 9.8975, "launch_mps": -1.46242689944, "travel_span_m": 0.480435265093},
+      "timeline_sha256": "cba67f22f853054ebfe184246fda960a436369fd86fa43cfe74249a3ddc3643f"
+    },
+    "rest_68_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -68, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 23, "force_n": -0.0, "mode": "brace", "name": "rest_68_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.20614446720502866, "tail_rms_velocity_mps": 0.007332070832746991, "upright_s": 0.8949999999999996, "stable_s": 2.772500000000001, "launch_mps": 1.46242138182, "travel_span_m": 0.5087472203971},
+      "timeline_sha256": "04f7c917258c594088952ffcbba09d2fdf1df085fe5ab0c40a9c9abd87da809f"
+    },
+    "rest_68_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 68, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 23, "force_n": 0.0, "mode": "brace", "name": "rest_68_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.20614446720502866, "tail_rms_velocity_mps": 0.007332070832746991, "upright_s": 0.8949999999999996, "stable_s": 2.772500000000001, "launch_mps": -1.46242138182, "travel_span_m": 0.5087472203971},
+      "timeline_sha256": "928880ab9a5ed47196bc006aa7627e062053fb0f9f7eb3ea5d85bc35e58a9dac"
+    },
+    "rest_69_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -69, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 23, "force_n": -0.0, "mode": "brace", "name": "rest_69_neg", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": -0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.2157179149905219, "tail_rms_velocity_mps": 0.007167209635591905, "upright_s": 0.9350000000000005, "stable_s": 6.954999999999998, "launch_mps": 1.46241619629, "travel_span_m": 0.7911749635059999},
+      "timeline_sha256": "bb84bb8b3b3771ed906fb0e7b2a0a6421b4c8817fb9c08bdad2eef042c259bb1"
+    },
+    "rest_69_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 69, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 23, "force_n": 0.0, "mode": "brace", "name": "rest_69_pos", "push_s": 11.5, "release_s": 14.0, "runup_sps": 0.0, "speed": 0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.2157179149905219, "tail_rms_velocity_mps": 0.007167209635591905, "upright_s": 0.9350000000000005, "stable_s": 6.954999999999998, "launch_mps": -1.46241619629, "travel_span_m": 0.7911749635059999},
+      "timeline_sha256": "5ddf64705663029b95bbb30b9405f0ac6f6ed2843de5b7c80cf7a2d306e77590"
+    },
+    "reverse_full_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": -0.0, "mode": "reverse", "name": "reverse_full_neg", "push_s": 11.5, "release_s": 17, "runup_sps": 0.0, "speed": -1.5, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": 1.4741441192427418, "tracking": 0.9827627461618279, "initial_hold_mps": -1.4774232480688834, "stop_s": 3.3150000000000013, "stop_excursion_m": 1.1081836993560001, "rebound_mps": 0.0839625744911, "reversal_s": 1.1374999999999993, "tail_com_rms_deg": 0.7102196515293431, "tail_rms_velocity_mps": 0.009317125564362845, "travel_span_m": 9.99960852052678},
+      "timeline_sha256": "106a11439865601ea5bf034fe43cb7ee736d008603d47672fc95adfdde43708d"
+    },
+    "reverse_full_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": 0.0, "mode": "reverse", "name": "reverse_full_pos", "push_s": 11.5, "release_s": 17, "runup_sps": 0.0, "speed": 1.5, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": -1.4741441192427418, "tracking": 0.9827627461618279, "initial_hold_mps": 1.4774232480688834, "stop_s": 3.3150000000000013, "stop_excursion_m": 1.1081836993560001, "rebound_mps": 0.0839625744911, "reversal_s": 1.1374999999999993, "tail_com_rms_deg": 0.7102196515293431, "tail_rms_velocity_mps": 0.009317125564362845, "travel_span_m": 9.99960852052678},
+      "timeline_sha256": "57848fcde7babd85b417dcc5e413a1000ddd460014ccefedf3b3475d54e59602"
+    },
+    "reverse_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": -0.0, "mode": "reverse", "name": "reverse_neg", "push_s": 11.5, "release_s": 17, "runup_sps": 0.0, "speed": -0.3, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": 0.29156074044905833, "tracking": 0.9718691348301944, "initial_hold_mps": -0.2925549834222958, "stop_s": 0.7074999999999996, "stop_excursion_m": 0.11814331472716, "rebound_mps": 0.0896521554154, "reversal_s": 0.4250000000000007, "tail_com_rms_deg": 0.27270905700260484, "tail_rms_velocity_mps": 0.007347600738227919, "travel_span_m": 2.1351947512250002},
+      "timeline_sha256": "623dde880ef8b8c9718bb0e5f5d54f5cc5075c175e101cb036109ecd55f40431"
+    },
+    "reverse_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 0.0, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 25.0, "force_n": 0.0, "mode": "reverse", "name": "reverse_pos", "push_s": 11.5, "release_s": 17, "runup_sps": 0.0, "speed": 0.3, "traction": 1.0},
+      "failures": [],
+      "metrics": {"hold_mps": -0.29156074044905833, "tracking": 0.9718691348301944, "initial_hold_mps": 0.2925549834222958, "stop_s": 0.7074999999999996, "stop_excursion_m": 0.11814331472716, "rebound_mps": 0.0896521554154, "reversal_s": 0.4250000000000007, "tail_com_rms_deg": 0.27270905700260484, "tail_rms_velocity_mps": 0.007347600738227919, "travel_span_m": 2.1351947512250002},
+      "timeline_sha256": "ea6b2a3d133ebd12abfefdf30d8819d76b36d81e26f4a9b6441a0ddb1700af34"
+    },
+    "short_hold_neg": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": -67, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 23, "force_n": -0.0, "mode": "brace", "name": "short_hold_neg", "push_s": 11.5, "release_s": 11, "runup_sps": 0.0, "speed": -0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.1748171105227159, "tail_rms_velocity_mps": 0.007060677454969478, "upright_s": 0.8674999999999997, "stable_s": 3.9075000000000006, "launch_mps": 1.46242689944, "travel_span_m": 0.480435265093},
+      "timeline_sha256": "b2a9627d7c3dd2b40ecf6b0d0949db81ba9b02bc8780194db869e2aed7a5a6a3"
+    },
+    "short_hold_pos": {
+      "case": {"actuator_ramp_mps2": 0.25, "brace_deg": 67, "com_deg": 0.0, "drive_cap_mps": 1.5, "duration_s": 23, "force_n": 0.0, "mode": "brace", "name": "short_hold_pos", "push_s": 11.5, "release_s": 11, "runup_sps": 0.0, "speed": 0.0, "traction": 1.0},
+      "failures": [],
+      "metrics": {"tail_com_rms_deg": 0.1748171105227159, "tail_rms_velocity_mps": 0.007060677454969478, "upright_s": 0.8674999999999997, "stable_s": 3.9075000000000006, "launch_mps": -1.46242689944, "travel_span_m": 0.480435265093},
+      "timeline_sha256": "c509adb15ae70baadfcb34146ed3843bce8a250ea85862e3e9d124fe16a95368"
+    }
+  }
+}

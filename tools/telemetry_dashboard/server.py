@@ -261,8 +261,8 @@ def _validate_pid_values(values: dict[str, Any], *, require_complete: bool = Tru
         raise ValueError("PID field fixed_com_trim_deg exceeds the supported range.")
     if normalized.get("adaptive_com_trim_limit_deg", 0.0) > 45.0:
         raise ValueError("PID field adaptive_com_trim_limit_deg exceeds the supported range.")
-    if normalized.get("adaptive_com_trim_enabled", 0.0) not in (0.0, 1.0):
-        raise ValueError("PID field adaptive_com_trim_enabled must be 0 or 1.")
+    if normalized.get("adaptive_com_trim_enabled", 0.0) != 0.0:
+        raise ValueError("PID field adaptive_com_trim_enabled must be 0.")
     if "turn_max_sps" in normalized and "balance_max_sps" in normalized:
         if normalized["balance_max_sps"] <= normalized["turn_max_sps"]:
             raise ValueError("PID balance_max_sps must exceed turn_max_sps.")

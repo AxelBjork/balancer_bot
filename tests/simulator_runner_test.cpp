@@ -11,6 +11,7 @@
 #include <iterator>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -24,8 +25,6 @@
 #define velocity_control_cutoff_hz velocity_feedback_cutoff_hz
 #define velocity_damping_per_s velocity_gain_per_s
 #define velocity_pitch_limit_deg outer_pitch_limit_deg
-#define velocity_I adaptive_com_trim_gain_deg_per_mps_s
-#define velocity_I_limit_deg adaptive_com_trim_limit_deg
 
 namespace {
 
@@ -372,58 +371,6 @@ double maximum_position_displacement(const SimulatorRunResult& result, double st
   return displacement;
 }
 
-struct EquilibriumAngleReplay {
-  double raw_deg = 0.0;
-  double candidate_deg = 0.0;
-  double estimate_deg = 0.0;
-  double max_candidate_estimate_gap_deg = 0.0;
-  double prototype_trim_deg = 0.0;
-  double quiet_time_s = 0.0;
-};
-
-EquilibriumAngleReplay replay_equilibrium_angle(const SimulatorRunResult& result) {
-  EquilibriumAngleReplay replay;
-  bool seeded = false;
-  constexpr double kOuterDtS = 0.01;
-  for (size_t index = 0; index < result.rows.size(); index += 4) {
-    const auto& row = result.rows[index];
-    // Reconstruct the controller's q_eq_raw from the signals already present
-    // in the simulator timeline.  This is deliberately an offline replay;
-    // it does not replace the production trim state machine.
-    const double raw_deg = row.pitch_deg - row.drive_pitch_target_deg -
-                           row.fixed_com_trim_deg;
-    if (!seeded) {
-      replay.candidate_deg = raw_deg;
-      replay.estimate_deg = raw_deg;
-      seeded = true;
-    } else {
-      const double candidate_alpha = std::exp(-2.0 * M_PI * 0.5 * kOuterDtS);
-      const double estimate_alpha = std::exp(-2.0 * M_PI * 0.25 * kOuterDtS);
-      replay.candidate_deg += (1.0 - candidate_alpha) * (raw_deg - replay.candidate_deg);
-      replay.estimate_deg += (1.0 - estimate_alpha) *
-                             (replay.candidate_deg - replay.estimate_deg);
-    }
-    const bool quiet = std::abs(row.velocity_control_sps) <= 100.0 &&
-                       row.trim_quiet_rate_rms_dps <= 10.0 &&
-                       std::abs(row.pitch_error_deg) <= 1.0 &&
-                       row.outer_acceleration_limited < 0.5 &&
-                       row.trim_learning_block_reason !=
-                           static_cast<uint32_t>(ComTrimLearningBlockCommand) &&
-                       row.controller_saturation_flags == 0;
-    if (quiet) {
-      replay.quiet_time_s += kOuterDtS;
-      const double trim_alpha = std::exp(-2.0 * M_PI * 0.25 * kOuterDtS);
-      replay.prototype_trim_deg += (1.0 - trim_alpha) *
-                                   (replay.estimate_deg - replay.prototype_trim_deg);
-    }
-    replay.raw_deg = raw_deg;
-    replay.max_candidate_estimate_gap_deg =
-        std::max(replay.max_candidate_estimate_gap_deg,
-                 std::abs(replay.candidate_deg - replay.estimate_deg));
-  }
-  return replay;
-}
-
 struct RecoveryInitialState {
   const char* name;
   double pitch_deg;
@@ -436,10 +383,10 @@ SimulatorScenario attitude_recovery_scenario(PhysicsProfile profile,
   SimulatorScenario scenario;
   scenario.name = std::string("attitude_recovery_") + initial.name;
   scenario.duration_s = 10.0;
-  scenario.physics_profile = profile;
-  scenario.initial_pitch_deg = initial.pitch_deg;
-  scenario.initial_pitch_rate_dps = initial.pitch_rate_dps;
-  scenario.initial_velocity_mps = initial.velocity_sps * Config::meters_per_step;
+  scenario.plant.profile = profile;
+  scenario.plant.initial.pitch_deg = initial.pitch_deg;
+  scenario.plant.initial.pitch_rate_dps = initial.pitch_rate_dps;
+  scenario.plant.initial.velocity_mps = initial.velocity_sps * Config::meters_per_step;
   return scenario;
 }
 
@@ -447,8 +394,8 @@ SimulatorScenario attitude_reference_scenario(PhysicsProfile profile, double ini
   SimulatorScenario scenario;
   scenario.name = "attitude_reference";
   scenario.duration_s = 6.0;
-  scenario.initial_pitch_deg = initial_pitch_deg;
-  scenario.physics_profile = profile;
+  scenario.plant.initial.pitch_deg = initial_pitch_deg;
+  scenario.plant.profile = profile;
   return scenario;
 }
 
@@ -456,8 +403,8 @@ SimulatorScenario push_reference_scenario(PhysicsProfile profile) {
   SimulatorScenario scenario;
   scenario.name = "push_reference";
   scenario.duration_s = 6.0;
-  scenario.physics_profile = profile;
-  scenario.disturbances.push_back(SimulatorDisturbance{
+  scenario.plant.profile = profile;
+  scenario.inputs.disturbances.push_back(SimulatorDisturbance{
       .kind = SimulatorDisturbanceKind::Step,
       .start_s = 1.0,
       .duration_s = 0.10,
@@ -470,14 +417,14 @@ SimulatorScenario commanded_pitch_reference_scenario(PhysicsProfile profile) {
   SimulatorScenario scenario;
   scenario.name = "commanded_pitch_reference";
   scenario.duration_s = 7.0;
-  scenario.physics_profile = profile;
-  scenario.joy_segments.push_back(SimulatorJoySegment{
+  scenario.plant.profile = profile;
+  scenario.inputs.joy_segments.push_back(SimulatorJoySegment{
       .start_s = 1.0,
       .duration_s = 1.0,
       .forward = 0.20,
       .forward_end = 0.20,
   });
-  scenario.joy_segments.push_back(SimulatorJoySegment{
+  scenario.inputs.joy_segments.push_back(SimulatorJoySegment{
       .start_s = 3.0,
       .duration_s = 1.0,
       .forward = -0.20,
@@ -491,9 +438,9 @@ SimulatorScenario velocity_reference_scenario(PhysicsProfile profile,
   SimulatorScenario scenario;
   scenario.name = "velocity_reference";
   scenario.duration_s = 14.0;
-  scenario.physics_profile = profile;
-  scenario.initial_velocity_mps = initial_velocity_mps;
-  scenario.joy_segments = {
+  scenario.plant.profile = profile;
+  scenario.plant.initial.velocity_mps = initial_velocity_mps;
+  scenario.inputs.joy_segments = {
       SimulatorJoySegment{.start_s = 1.0,
                           .duration_s = 2.0,
                           .forward = 0.35,
@@ -510,8 +457,8 @@ SimulatorScenario slow_stop_reference_scenario(PhysicsProfile profile) {
   SimulatorScenario scenario;
   scenario.name = "slow_stop_reference";
   scenario.duration_s = 12.0;
-  scenario.physics_profile = profile;
-  scenario.joy_segments.push_back(SimulatorJoySegment{
+  scenario.plant.profile = profile;
+  scenario.inputs.joy_segments.push_back(SimulatorJoySegment{
       .start_s = 1.0,
       .duration_s = 1.0,
       .forward = 0.15,
@@ -525,8 +472,8 @@ SimulatorScenario isolated_velocity_sign_scenario(PhysicsProfile profile,
   SimulatorScenario scenario;
   scenario.name = "isolated_velocity_sign";
   scenario.duration_s = 12.0;
-  scenario.physics_profile = profile;
-  scenario.initial_velocity_mps = initial_velocity_mps;
+  scenario.plant.profile = profile;
+  scenario.plant.initial.velocity_mps = initial_velocity_mps;
   return scenario;
 }
 
@@ -577,8 +524,8 @@ TEST(SimulatorRunnerTest, TelemetryTracksPlantPitch) {
 
 TEST(SimulatorRunnerTest, ImuFiltersReduceStaticRawImuNoiseWithoutStartupBias) {
   BalancerSimulator::Config cfg;
-  cfg.initial_pitch_deg = 4.0;
-  cfg.physics_profile = PhysicsProfile::Simplified;
+  cfg.initial.pitch_deg = 4.0;
+  cfg.profile = PhysicsProfile::Simplified;
   BalancerSimulator sim(cfg);
 
   ImuPitchEstimator estimator;
@@ -606,9 +553,9 @@ TEST(SimulatorRunnerTest, ImuFiltersReduceStaticRawImuNoiseWithoutStartupBias) {
     now += tick;
     const auto estimate = estimator.push_sample(raw.acc, raw.gyr, now);
     if (i >= warmup_samples && estimate.valid) {
-      const double raw_err = raw_pitch_deg(raw.acc) - cfg.initial_pitch_deg;
+      const double raw_err = raw_pitch_deg(raw.acc) - cfg.initial.pitch_deg;
       const double fused_err =
-          estimate.sample.angle_rad * 180.0 / M_PI - cfg.initial_pitch_deg;
+          estimate.sample.angle_rad * 180.0 / M_PI - cfg.initial.pitch_deg;
       raw_sq += raw_err * raw_err;
       fused_sq += fused_err * fused_err;
       fused_sum += estimate.sample.angle_rad * 180.0 / M_PI;
@@ -621,12 +568,12 @@ TEST(SimulatorRunnerTest, ImuFiltersReduceStaticRawImuNoiseWithoutStartupBias) {
   const double fused_rms = std::sqrt(fused_sq / count);
   EXPECT_LT(fused_rms, raw_rms);
   EXPECT_LT(fused_rms, 1.0);
-  EXPECT_NEAR(fused_sum / count, cfg.initial_pitch_deg, 0.35);
+  EXPECT_NEAR(fused_sum / count, cfg.initial.pitch_deg, 0.35);
 }
 
 TEST(SimulatorRunnerTest, PositiveAndNegativeComOffsetsProduceMirroredPlantResponse) {
   BalancerSimulator::Config positive_config;
-  positive_config.initial_pitch_deg = 0.0;
+  positive_config.initial.pitch_deg = 0.0;
   positive_config.com_angle_offset_rad = 0.001;
   BalancerSimulator positive(positive_config);
 
@@ -654,19 +601,19 @@ TEST(SimulatorRunnerTest, HardwareNominalDerivedValuesStayConsistent) {
                    2.0 * M_PI * Nominal::wheel_radius / Nominal::steps_per_rev);
   EXPECT_DOUBLE_EQ(Nominal::stepper_phase_meters_per_step, Config::meters_per_step);
   EXPECT_DOUBLE_EQ(Nominal::stepper_phase_steps_per_rev, Config::steps_per_rev);
-  EXPECT_DOUBLE_EQ(BalancerSimulator::physics_for_profile(PhysicsProfile::Realistic).max_force_n,
+  EXPECT_DOUBLE_EQ(BalancerSimulator::physics_for_profile(PhysicsProfile::Realistic).force.max_force_n,
                    Nominal::combined_stall_force_n);
 }
 
 TEST(SimulatorRunnerTest, InitialPitchRateIsAppliedSymmetrically) {
   BalancerSimulator::Config positive_config;
-  positive_config.initial_pitch_deg = 0.0;
+  positive_config.initial.pitch_deg = 0.0;
   positive_config.com_angle_offset_rad = 0.0;
-  positive_config.initial_pitch_rate_dps = 30.0;
+  positive_config.initial.pitch_rate_dps = 30.0;
   BalancerSimulator positive(positive_config);
 
   BalancerSimulator::Config negative_config = positive_config;
-  negative_config.initial_pitch_rate_dps = -30.0;
+  negative_config.initial.pitch_rate_dps = -30.0;
   BalancerSimulator negative(negative_config);
 
   EXPECT_NEAR(positive.state().pitch_rate, M_PI / 6.0, 1e-12);
@@ -681,43 +628,43 @@ TEST(SimulatorRunnerTest, TuningScenarioCatalogsAreNominalAndSymmetric) {
   const auto inner = tuning_inner_scenario_set();
   ASSERT_EQ(inner.size(), 5u);
   EXPECT_EQ(inner[0].name, "tuning_inner_neutral");
-  EXPECT_DOUBLE_EQ(inner[3].initial_pitch_rate_dps, 30.0);
-  EXPECT_DOUBLE_EQ(inner[4].initial_pitch_rate_dps, -30.0);
+  EXPECT_DOUBLE_EQ(inner[3].plant.initial.pitch_rate_dps, 30.0);
+  EXPECT_DOUBLE_EQ(inner[4].plant.initial.pitch_rate_dps, -30.0);
 
   const auto authority = tuning_authority_scenario_set();
   ASSERT_EQ(authority.size(), 4u);
-  EXPECT_DOUBLE_EQ(authority[0].initial_pitch_deg, 6.0);
-  EXPECT_DOUBLE_EQ(authority[1].initial_pitch_deg, -6.0);
-  ASSERT_EQ(authority[2].disturbances.size(), 1u);
-  EXPECT_DOUBLE_EQ(authority[2].disturbances[0].force_n, 0.5);
-  EXPECT_DOUBLE_EQ(authority[3].disturbances[0].force_n, -0.5);
+  EXPECT_DOUBLE_EQ(authority[0].plant.initial.pitch_deg, 6.0);
+  EXPECT_DOUBLE_EQ(authority[1].plant.initial.pitch_deg, -6.0);
+  ASSERT_EQ(authority[2].inputs.disturbances.size(), 1u);
+  EXPECT_DOUBLE_EQ(authority[2].inputs.disturbances[0].force_n, 0.5);
+  EXPECT_DOUBLE_EQ(authority[3].inputs.disturbances[0].force_n, -0.5);
 
   const auto drive = tuning_drive_scenario_set();
   ASSERT_EQ(drive.size(), 1u);
-  ASSERT_EQ(drive[0].joy_segments.size(), 2u);
-  EXPECT_DOUBLE_EQ(drive[0].joy_segments[0].start_s, 1.0);
-  EXPECT_DOUBLE_EQ(drive[0].joy_segments[0].duration_s, 2.0);
-  EXPECT_DOUBLE_EQ(drive[0].joy_segments[0].forward, 0.5);
-  EXPECT_DOUBLE_EQ(drive[0].joy_segments[1].start_s, 5.0);
-  EXPECT_DOUBLE_EQ(drive[0].joy_segments[1].forward, -0.5);
+  ASSERT_EQ(drive[0].inputs.joy_segments.size(), 2u);
+  EXPECT_DOUBLE_EQ(drive[0].inputs.joy_segments[0].start_s, 1.0);
+  EXPECT_DOUBLE_EQ(drive[0].inputs.joy_segments[0].duration_s, 2.0);
+  EXPECT_DOUBLE_EQ(drive[0].inputs.joy_segments[0].forward, 0.5);
+  EXPECT_DOUBLE_EQ(drive[0].inputs.joy_segments[1].start_s, 5.0);
+  EXPECT_DOUBLE_EQ(drive[0].inputs.joy_segments[1].forward, -0.5);
   const auto velocity = tuning_velocity_scenario_set();
   const auto trim = tuning_trim_scenario_set();
   for (const auto* catalog : {&inner, &authority, &drive, &velocity, &trim}) {
     for (const auto& scenario : *catalog) {
-      EXPECT_EQ(scenario.physics_profile, PhysicsProfile::Realistic);
-      EXPECT_FALSE(scenario.physics_override.has_value());
-      EXPECT_DOUBLE_EQ(scenario.imu_pitch_lag_s, 0.0);
-      EXPECT_DOUBLE_EQ(scenario.accel_noise_std_mps2, 0.0);
-      EXPECT_DOUBLE_EQ(scenario.gyro_noise_std_rad_s, 0.0);
-      for (const auto& segment : scenario.joy_segments) EXPECT_DOUBLE_EQ(segment.turn, 0.0);
+      EXPECT_EQ(scenario.plant.profile, PhysicsProfile::Realistic);
+      EXPECT_FALSE(scenario.plant.physics_override.has_value());
+      EXPECT_DOUBLE_EQ(scenario.imu.transport_delay_s, 0.0);
+      EXPECT_DOUBLE_EQ(scenario.imu.accel_noise_std_mps2, 0.0);
+      EXPECT_DOUBLE_EQ(scenario.imu.gyro_noise_std_rad_s, 0.0);
+      for (const auto& segment : scenario.inputs.joy_segments) EXPECT_DOUBLE_EQ(segment.turn, 0.0);
     }
   }
 
   const auto stepper_velocity =
       tuning_velocity_scenario_set(PhysicsProfile::StepperPhaseElectrical);
   for (const auto& scenario : stepper_velocity) {
-    EXPECT_EQ(scenario.physics_profile, PhysicsProfile::StepperPhaseElectrical);
-    EXPECT_FALSE(scenario.physics_override.has_value());
+    EXPECT_EQ(scenario.plant.profile, PhysicsProfile::StepperPhaseElectrical);
+    EXPECT_FALSE(scenario.plant.physics_override.has_value());
   }
 }
 
@@ -725,7 +672,7 @@ TEST(TunerSupportTest, MetricsAndParetoUtilitiesAreDeterministic) {
   SimulatorRunResult result;
   result.scenario.name = "tuning_inner_release_pos";
   result.scenario.duration_s = 1.0;
-  result.scenario.initial_pitch_deg = 1.0;
+  result.scenario.plant.initial.pitch_deg = 1.0;
   const auto row = [](double time_s, double pitch_deg, double rate_dps, double command_sps) {
     SimulatorTimelineRow value;
     value.sim_time_s = time_s;
@@ -753,7 +700,7 @@ TEST(TunerSupportTest, HoldMetricsUseThePreReleaseWindow) {
   SimulatorRunResult result;
   result.scenario.name = "motion_pi_hold_release";
   result.scenario.duration_s = 4.0;
-  result.scenario.joy_segments = {{1.0, 2.0, 0.5, 0.0, 0.5, 0.0}};
+  result.scenario.inputs.joy_segments = {{1.0, 2.0, 0.5, 0.0, 0.5, 0.0}};
   const auto row = [](double time_s, double reference_mps, double plant_mps) {
     SimulatorTimelineRow value;
     value.sim_time_s = time_s;
@@ -781,14 +728,14 @@ TEST(SimulatorRunnerTest, DistanceScenarioUsesTheExistingFullForwardWindow) {
   ASSERT_EQ(scenarios.size(), 1u);
   EXPECT_EQ(scenarios[0].name, "distance_full_forward_then_stop");
   EXPECT_DOUBLE_EQ(scenarios[0].duration_s, 8.0);
-  ASSERT_EQ(scenarios[0].joy_segments.size(), 1u);
-  EXPECT_DOUBLE_EQ(scenarios[0].joy_segments[0].start_s, 1.0);
-  EXPECT_DOUBLE_EQ(scenarios[0].joy_segments[0].duration_s, 5.0);
-  EXPECT_DOUBLE_EQ(scenarios[0].joy_segments[0].forward, 1.0);
-  EXPECT_DOUBLE_EQ(scenarios[0].joy_segments[0].forward_end, 1.0);
-  EXPECT_TRUE(scenarios[0].physics_override.has_value());
-  EXPECT_DOUBLE_EQ(scenarios[0].physics_override->cart_damping, 1.0);
-  EXPECT_DOUBLE_EQ(scenarios[0].physics_override->rolling_resistance_force_n, 0.4);
+  ASSERT_EQ(scenarios[0].inputs.joy_segments.size(), 1u);
+  EXPECT_DOUBLE_EQ(scenarios[0].inputs.joy_segments[0].start_s, 1.0);
+  EXPECT_DOUBLE_EQ(scenarios[0].inputs.joy_segments[0].duration_s, 5.0);
+  EXPECT_DOUBLE_EQ(scenarios[0].inputs.joy_segments[0].forward, 1.0);
+  EXPECT_DOUBLE_EQ(scenarios[0].inputs.joy_segments[0].forward_end, 1.0);
+  EXPECT_TRUE(scenarios[0].plant.physics_override.has_value());
+  EXPECT_DOUBLE_EQ(scenarios[0].plant.physics_override->body.cart_damping, 1.0);
+  EXPECT_DOUBLE_EQ(scenarios[0].plant.physics_override->contact.rolling_resistance_force_n, 0.4);
 }
 
 TEST(SimulatorRunnerTest, SpeedEnvelopeScenarioUsesTenMeterAnalogLikeTrajectory) {
@@ -798,20 +745,20 @@ TEST(SimulatorRunnerTest, SpeedEnvelopeScenarioUsesTenMeterAnalogLikeTrajectory)
   const auto& scenario = scenarios.front();
   EXPECT_EQ(scenario.name, "speed_envelope_05mps_ramp_hold_stop");
   EXPECT_DOUBLE_EQ(scenario.duration_s, 28.0);
-  ASSERT_EQ(scenario.joy_segments.size(), 3u);
-  EXPECT_DOUBLE_EQ(scenario.joy_segments[0].forward, 0.0);
-  EXPECT_DOUBLE_EQ(scenario.joy_segments[0].forward_end, 1.0);
-  EXPECT_DOUBLE_EQ(scenario.joy_segments[1].forward, 1.0);
-  EXPECT_DOUBLE_EQ(scenario.joy_segments[2].forward_end, 0.0);
-  ASSERT_TRUE(scenario.physics_override.has_value());
-  EXPECT_DOUBLE_EQ(scenario.physics_override->cart_damping, 1.0);
+  ASSERT_EQ(scenario.inputs.joy_segments.size(), 3u);
+  EXPECT_DOUBLE_EQ(scenario.inputs.joy_segments[0].forward, 0.0);
+  EXPECT_DOUBLE_EQ(scenario.inputs.joy_segments[0].forward_end, 1.0);
+  EXPECT_DOUBLE_EQ(scenario.inputs.joy_segments[1].forward, 1.0);
+  EXPECT_DOUBLE_EQ(scenario.inputs.joy_segments[2].forward_end, 0.0);
+  ASSERT_TRUE(scenario.plant.physics_override.has_value());
+  EXPECT_DOUBLE_EQ(scenario.plant.physics_override->body.cart_damping, 1.0);
 }
 
 TEST(TunerSupportTest, ActiveDistanceMetricsUseSignedPositionAndCommandWindow) {
   SimulatorRunResult result;
   result.scenario.name = "distance_full_forward_then_stop";
   result.scenario.duration_s = 4.0;
-  result.scenario.joy_segments = {{1.0, 2.0, 1.0, 0.0, 1.0, 0.0}};
+  result.scenario.inputs.joy_segments = {{1.0, 2.0, 1.0, 0.0, 1.0, 0.0}};
   const auto row = [](double time_s, double position_m, double velocity_mps) {
     SimulatorTimelineRow value;
     value.sim_time_s = time_s;
@@ -891,12 +838,12 @@ TEST(TunerSupportTest, StageRankingObjectivesAndDampingTieBreakAreDeterministic)
 TEST(SimulatorRunnerTest, UnifiedEngineIsDeterministicForSameSeedAndInputs) {
   SimulatorScenario scenario;
   scenario.duration_s = 0.5;
-  scenario.physics_profile = PhysicsProfile::Realistic;
-  scenario.initial_pitch_deg = 0.1;
-  scenario.imu_noise_seed = 42;
-  scenario.accel_noise_std_mps2 = 0.02;
-  scenario.gyro_noise_std_rad_s = 0.001;
-  scenario.imu_timestamp_jitter_us = 50.0;
+  scenario.plant.profile = PhysicsProfile::Realistic;
+  scenario.plant.initial.pitch_deg = 0.1;
+  scenario.imu.noise_seed = 42;
+  scenario.imu.accel_noise_std_mps2 = 0.02;
+  scenario.imu.gyro_noise_std_rad_s = 0.001;
+  scenario.imu.timestamp_jitter_us = 50.0;
 
   SimulatorEngine first(scenario);
   SimulatorEngine second(scenario);
@@ -921,8 +868,8 @@ TEST(SimulatorRunnerTest, NominalStepperFeedbackUsesEmittedStepsWithoutSynthetic
   SimulatorScenario scenario;
   scenario.name = "nominal_stepper_feedback_contract";
   scenario.duration_s = 1.5;
-  scenario.physics_profile = PhysicsProfile::StepperPhaseElectrical;
-  scenario.joy_segments.push_back(SimulatorJoySegment{
+  scenario.plant.profile = PhysicsProfile::StepperPhaseElectrical;
+  scenario.inputs.joy_segments.push_back(SimulatorJoySegment{
       .start_s = 0.1,
       .duration_s = 1.0,
       .forward = 0.5,
@@ -944,12 +891,86 @@ TEST(SimulatorRunnerTest, NominalStepperFeedbackUsesEmittedStepsWithoutSynthetic
   EXPECT_GT(maximum_emitted_sps, 100.0);
 }
 
+TEST(SimulatorRunnerTest, VelocityLoopBoundsSmallPhysicalOffsetsWithoutTrim) {
+  ScopedStateFeedbackConfig restore;
+  ConfigPid::load((std::filesystem::path(BALANCER_REPO_ROOT) /
+                   "tests/data/stepper_authority_pid.conf").string());
+  for (const double offset_rad : {-0.004, 0.004}) {
+    SimulatorScenario scenario;
+    scenario.plant.profile = PhysicsProfile::StepperPhaseElectrical;
+    scenario.plant.com_angle_offset_rad = offset_rad;
+    SimulatorEngine engine(scenario);
+    double max_travel_m = 0.0;
+    double late_velocity_sum = 0.0;
+    for (int tick = 0; tick < 60 * Config::control_hz; ++tick) {
+      const auto row = engine.step();
+      ASSERT_EQ(row.controller_fault_flags, 0u);
+      ASSERT_EQ(row.com_trim_deg, 0.0);
+      ASSERT_EQ(row.stepper_accumulated_electrical_cycle_slips_left, 0.0);
+      ASSERT_EQ(row.stepper_accumulated_electrical_cycle_slips_right, 0.0);
+      max_travel_m = std::max(max_travel_m, std::abs(row.plant_position));
+      if (tick >= 55 * Config::control_hz) late_velocity_sum += row.plant_velocity;
+    }
+    EXPECT_LT(max_travel_m, 0.05);
+    EXPECT_LT(std::abs(late_velocity_sum / (5 * Config::control_hz)), 0.001);
+  }
+}
+
+TEST(SimulatorRunnerTest, FixedTrimCompensatesKnownPhysicalBiasInBothDirections) {
+  ScopedStateFeedbackConfig restore;
+  ConfigPid::load((std::filesystem::path(BALANCER_REPO_ROOT) /
+                   "tests/data/stepper_authority_pid.conf").string());
+  for (const double offset_deg : {-1.5, 1.5}) {
+    // Supply the known equilibrium as an offline calibration reference.
+    ConfigPid::values.fixed_com_trim_deg = -offset_deg;
+    SimulatorScenario scenario;
+    scenario.plant.profile = PhysicsProfile::StepperPhaseElectrical;
+    scenario.plant.com_angle_offset_rad = offset_deg * M_PI / 180.0;
+    SimulatorEngine engine(scenario);
+    double max_travel_m = 0.0;
+    for (int tick = 0; tick < 60 * Config::control_hz; ++tick) {
+      const auto row = engine.step();
+      ASSERT_EQ(row.controller_fault_flags, 0u);
+      ASSERT_EQ(row.trim_learning_enabled, 0.0);
+      ASSERT_EQ(row.trim_trusted, 0.0);
+      ASSERT_NEAR(row.com_trim_deg, -offset_deg, 1e-6);
+      max_travel_m = std::max(max_travel_m, std::abs(row.plant_position));
+    }
+    EXPECT_LT(max_travel_m, 0.02);
+  }
+}
+
+TEST(SimulatorRunnerTest, DelayedFeedbackInterpolatesBetweenPhysicalVelocitySamples) {
+  ScopedStateFeedbackConfig restore;
+  ConfigPid::load((std::filesystem::path(BALANCER_REPO_ROOT) / "pid.conf").string());
+  SimulatorScenario scenario;
+  scenario.plant.profile = PhysicsProfile::StepperPhaseElectrical;
+  scenario.plant.lock_pitch_for_test = true;
+  scenario.feedback.latency_s = 1.5 / Config::control_hz;
+  SimulatorEngine engine(scenario);
+
+  double older = 0.0;
+  double newer = 0.0;
+  double previous_emitted = 0.0;
+  for (int tick = 0; tick < 100; ++tick) {
+    const auto row = engine.step(2000.0);
+    // The residual is formed before this tick publishes its new STEP counters.
+    const double delayed = (previous_emitted + row.synthetic_estimator_velocity_sps) *
+                           Config::meters_per_step;
+    EXPECT_NEAR(delayed, 0.5 * (older + newer), 1e-10) << tick;
+    older = newer;
+    newer = row.plant_velocity;
+    previous_emitted = row.emitted_step_velocity_sps;
+  }
+  EXPECT_GT(newer, 0.01);
+}
+
 TEST(SimulatorRunnerTest, ScheduledAndUdpStyleJoystickInputsProduceEquivalentTimelines) {
   SimulatorScenario scheduled_scenario;
   scheduled_scenario.duration_s = 0.5;
-  scheduled_scenario.physics_profile = PhysicsProfile::Realistic;
-  scheduled_scenario.imu_noise_seed = 77;
-  scheduled_scenario.joy_segments.push_back(SimulatorJoySegment{
+  scheduled_scenario.plant.profile = PhysicsProfile::Realistic;
+  scheduled_scenario.imu.noise_seed = 77;
+  scheduled_scenario.inputs.joy_segments.push_back(SimulatorJoySegment{
       .start_s = 0.0,
       .duration_s = 0.0,
       .forward = 0.4,
@@ -958,7 +979,7 @@ TEST(SimulatorRunnerTest, ScheduledAndUdpStyleJoystickInputsProduceEquivalentTim
       .turn_end = -0.2,
   });
   SimulatorScenario external_scenario = scheduled_scenario;
-  external_scenario.joy_segments.clear();
+  external_scenario.inputs.joy_segments.clear();
 
   SimulatorEngine scheduled(scheduled_scenario);
   SimulatorEngine udp_style(external_scenario);
@@ -983,8 +1004,8 @@ TEST(SimulatorRunnerTest, DirectAndUdpStylePathsUseProductionSlewAndPulseFrameTi
 
   SimulatorScenario direct_scenario;
   direct_scenario.duration_s = 0.05;
-  direct_scenario.physics_profile = PhysicsProfile::Realistic;
-  direct_scenario.joy_segments.push_back(SimulatorJoySegment{
+  direct_scenario.plant.profile = PhysicsProfile::Realistic;
+  direct_scenario.inputs.joy_segments.push_back(SimulatorJoySegment{
       .start_s = 0.0,
       .duration_s = 0.0,
       .forward = 1.0,
@@ -993,7 +1014,7 @@ TEST(SimulatorRunnerTest, DirectAndUdpStylePathsUseProductionSlewAndPulseFrameTi
       .turn_end = 0.0,
   });
   SimulatorScenario udp_style_scenario = direct_scenario;
-  udp_style_scenario.joy_segments.clear();
+  udp_style_scenario.inputs.joy_segments.clear();
   SimulatorEngine direct(direct_scenario);
   SimulatorEngine udp_style(udp_style_scenario);
   udp_style.set_joystick(1.0, 0.0);
@@ -1016,10 +1037,10 @@ TEST(SimulatorRunnerTest, NineHertzAlternatingForceRecoveryDecaysWithoutRailsOrF
   SimulatorScenario scenario;
   scenario.name = "nine_hertz_alternating_force_recovery";
   scenario.duration_s = 8.0;
-  scenario.physics_profile = PhysicsProfile::DirectActuator;
+  scenario.plant.profile = PhysicsProfile::DirectActuator;
   constexpr double kHalfPeriodS = 1.0 / 18.0;
   for (int half_cycle = 0; half_cycle < 18; ++half_cycle) {
-    scenario.disturbances.push_back(SimulatorDisturbance{
+    scenario.inputs.disturbances.push_back(SimulatorDisturbance{
         .kind = SimulatorDisturbanceKind::Step,
         .start_s = 1.0 + static_cast<double>(half_cycle) * kHalfPeriodS,
         .duration_s = kHalfPeriodS,
@@ -1052,7 +1073,7 @@ TEST(SimulatorRunnerTest, NineHertzAlternatingForceRecoveryDecaysWithoutRailsOrF
 
 TEST(SimulatorRunnerTest, TranslationalAccelerationChangesRawImuSpecificForce) {
   BalancerSimulator::Config config;
-  config.initial_pitch_deg = 0.0;
+  config.initial.pitch_deg = 0.0;
   config.com_angle_offset_rad = 0.0;
   BalancerSimulator simulator(config);
   const auto at_rest = simulator.make_raw_imu_payload(0);
@@ -1066,7 +1087,7 @@ TEST(SimulatorRunnerTest, TranslationalAccelerationChangesRawImuSpecificForce) {
 
 TEST(SimulatorRunnerTest, TranslationCreatesSymmetricApparentPitchAndFilterRecovers) {
   BalancerSimulator::Config rest_config;
-  rest_config.initial_pitch_deg = 0.0;
+  rest_config.initial.pitch_deg = 0.0;
   rest_config.com_angle_offset_rad = 0.0;
   const BalancerSimulator at_rest_simulator(rest_config);
   const auto at_rest = at_rest_simulator.make_raw_imu_payload(0);
@@ -1107,7 +1128,7 @@ TEST(SimulatorRunnerTest, TranslationCreatesSymmetricApparentPitchAndFilterRecov
 
 TEST(SimulatorRunnerTest, RawGyroBiasChangesRateButCreatesOnlyBoundedPitchOffset) {
   BalancerSimulator::Config config;
-  config.initial_pitch_deg = 4.0;
+  config.initial.pitch_deg = 4.0;
   config.com_angle_offset_rad = 0.0;
   const BalancerSimulator simulator(config);
   const auto raw = simulator.make_raw_imu_payload(0);
@@ -1142,30 +1163,30 @@ TEST(SimulatorRunnerTest, RawGyroBiasChangesRateButCreatesOnlyBoundedPitchOffset
 TEST(SimulatorRunnerTest, EveryRetainedPlantParameterAffectsTheTimeline) {
   SimulatorScenario nominal;
   nominal.duration_s = 0.8;
-  nominal.initial_pitch_deg = 2.0;
-  nominal.physics_profile = PhysicsProfile::Realistic;
-  nominal.disturbances.push_back(SimulatorDisturbance{
+  nominal.plant.initial.pitch_deg = 2.0;
+  nominal.plant.profile = PhysicsProfile::Realistic;
+  nominal.inputs.disturbances.push_back(SimulatorDisturbance{
       .kind = SimulatorDisturbanceKind::Step,
       .start_s = 0.1,
       .duration_s = 0.1,
       .force_n = 3.0,
   });
-  nominal.physics_override = BalancerSimulator::physics_for_profile(PhysicsProfile::Realistic);
+  nominal.plant.physics_override = BalancerSimulator::physics_for_profile(PhysicsProfile::Realistic);
   const auto baseline = run_simulator_scenario(nominal, sim_pid_path());
 
   const std::vector<std::function<void(SimulatorScenario&)>> variations{
-      [](auto& value) { value.total_mass_scale = 1.1; },
-      [](auto& value) { value.pitch_inertia_scale = 1.2; },
-      [](auto& value) { value.physics_override->no_load_speed_mps *= 0.7; },
-      [](auto& value) { value.physics_override->traction_coefficient = 0.7; },
-      [](auto& value) { value.physics_override->motor_velocity_damping *= 0.7; },
-      [](auto& value) { value.physics_override->cart_damping = 0.3; },
-      [](auto& value) { value.physics_override->pitch_damping = 0.0; },
-      [](auto& value) { value.physics_override->motor_tau_s = 0.020; },
-      [](auto& value) { value.physics_override->phase_error_limit_steps = 4.0; },
-      [](auto& value) { value.physics_override->tire_stiffness_n_per_m *= 0.7; },
-      [](auto& value) { value.physics_override->tire_damping_n_s_per_m *= 0.7; },
-      [](auto& value) { value.physics_override->wheel_equivalent_mass_kg *= 1.3; },
+      [](auto& value) { value.plant.mass_scale.total_mass = 1.1; },
+      [](auto& value) { value.plant.mass_scale.pitch_inertia = 1.2; },
+      [](auto& value) { value.plant.physics_override->force.no_load_speed_mps *= 0.7; },
+      [](auto& value) { value.plant.physics_override->contact.traction_coefficient = 0.7; },
+      [](auto& value) { value.plant.physics_override->force.motor_velocity_damping *= 0.7; },
+      [](auto& value) { value.plant.physics_override->body.cart_damping = 0.3; },
+      [](auto& value) { value.plant.physics_override->body.pitch_damping = 0.0; },
+      [](auto& value) { value.plant.physics_override->force.motor_tau_s = 0.020; },
+      [](auto& value) { value.plant.physics_override->force.phase_error_limit_steps = 4.0; },
+      [](auto& value) { value.plant.physics_override->force.tire_stiffness_n_per_m *= 0.7; },
+      [](auto& value) { value.plant.physics_override->force.tire_damping_n_s_per_m *= 0.7; },
+      [](auto& value) { value.plant.physics_override->force.wheel_equivalent_mass_kg *= 1.3; },
   };
 
   for (size_t index = 0; index < variations.size(); ++index) {
@@ -1179,19 +1200,19 @@ TEST(SimulatorRunnerTest, EveryRetainedPlantParameterAffectsTheTimeline) {
 TEST(SimulatorRunnerTest, EveryRetainedImuImpairmentAffectsTheTimeline) {
   SimulatorScenario nominal;
   nominal.duration_s = 0.5;
-  nominal.initial_pitch_deg = 1.0;
-  nominal.physics_profile = PhysicsProfile::Realistic;
-  nominal.imu_noise_seed = 31415;
+  nominal.plant.initial.pitch_deg = 1.0;
+  nominal.plant.profile = PhysicsProfile::Realistic;
+  nominal.imu.noise_seed = 31415;
   const auto baseline = run_simulator_scenario(nominal, sim_pid_path());
 
   const std::vector<std::function<void(SimulatorScenario&)>> variations{
-      [](auto& value) { value.accel_noise_std_mps2 = 0.1; },
-      [](auto& value) { value.gyro_noise_std_rad_s = 0.01; },
-      [](auto& value) { value.accel_bias_mps2[0] = 0.1; },
-      [](auto& value) { value.gyro_bias_rad_s[1] = 0.002; },
-      [](auto& value) { value.imu_pitch_lag_s = 0.01; },
-      [](auto& value) { value.imu_timestamp_jitter_us = 100.0; },
-      [](auto& value) { value.imu_sample_loss_rate = 0.2; },
+      [](auto& value) { value.imu.accel_noise_std_mps2 = 0.1; },
+      [](auto& value) { value.imu.gyro_noise_std_rad_s = 0.01; },
+      [](auto& value) { value.imu.accel_bias_mps2[0] = 0.1; },
+      [](auto& value) { value.imu.gyro_bias_rad_s[1] = 0.002; },
+      [](auto& value) { value.imu.transport_delay_s = 0.01; },
+      [](auto& value) { value.imu.timestamp_jitter_us = 100.0; },
+      [](auto& value) { value.imu.sample_loss_rate = 0.2; },
   };
 
   for (size_t index = 0; index < variations.size(); ++index) {
@@ -1216,11 +1237,11 @@ TEST(SimulatorRunnerTest, EveryRetainedImuImpairmentAffectsTheTimeline) {
 TEST(SimulatorRunnerTest, ElectricalChipGyroFilterKeepsAxisHistoriesIndependent) {
   SimulatorScenario scenario;
   scenario.duration_s = 0.25;
-  scenario.physics_profile = PhysicsProfile::StepperPhaseElectrical;
+  scenario.plant.profile = PhysicsProfile::StepperPhaseElectrical;
   // A large disturbance on gyro X must not appear on the pitch (gyro Y)
   // channel. This protects the per-axis sensor-filter contract used by the
   // hardware ISM330 and catches accidental reuse of one scalar filter state.
-  scenario.gyro_bias_rad_s[0] = 1.0;
+  scenario.imu.gyro_bias_rad_s[0] = 1.0;
 
   const auto result = run_simulator_scenario(scenario, sim_pid_path());
   double max_pitch_rate = 0.0;
@@ -1236,8 +1257,8 @@ TEST(SimulatorRunnerTest, RampDisturbanceBuildsCommandMagnitudeOverTime) {
   SimulatorScenario scenario;
   scenario.name = "ramp_disturbance";
   scenario.duration_s = 1.0;
-  scenario.physics_profile = PhysicsProfile::Simplified;
-  scenario.disturbances.push_back(SimulatorDisturbance{
+  scenario.plant.profile = PhysicsProfile::Simplified;
+  scenario.inputs.disturbances.push_back(SimulatorDisturbance{
       .kind = SimulatorDisturbanceKind::Ramp,
       .start_s = 0.1,
       .duration_s = 0.5,
@@ -1274,8 +1295,8 @@ TEST(SimulatorRunnerTest, HoldBiasDisturbancePersistsUntilRunEnds) {
   SimulatorScenario scenario;
   scenario.name = "hold_bias";
   scenario.duration_s = 1.0;
-  scenario.physics_profile = PhysicsProfile::Simplified;
-  scenario.disturbances.push_back(SimulatorDisturbance{
+  scenario.plant.profile = PhysicsProfile::Simplified;
+  scenario.inputs.disturbances.push_back(SimulatorDisturbance{
       .kind = SimulatorDisturbanceKind::HoldBias,
       .start_s = 0.2,
       .duration_s = 0.0,
@@ -1294,8 +1315,8 @@ TEST(SimulatorRunnerTest, JoySegmentsDriveForwardAndTurnCommands) {
   SimulatorScenario scenario;
   scenario.name = "joy_segments";
   scenario.duration_s = 0.8;
-  scenario.physics_profile = PhysicsProfile::Simplified;
-  scenario.joy_segments.push_back(SimulatorJoySegment{
+  scenario.plant.profile = PhysicsProfile::Simplified;
+  scenario.inputs.joy_segments.push_back(SimulatorJoySegment{
       .start_s = 0.1,
       .duration_s = 0.4,
       .forward = 0.0,
@@ -1337,7 +1358,7 @@ TEST(SimulatorRunnerTest, DriveForceRespectsMotorAndTractionLimits) {
   ASSERT_NE(it, result.rows.end());
   EXPECT_LE(std::abs(it->f_app), it->motor_force_limit_n + 1e-9);
   EXPECT_LE(std::abs(it->f_app), it->traction_limit_n + 1e-9);
-  EXPECT_LE(std::abs(it->phase_error_steps), result.physics.phase_error_limit_steps + 1e-9);
+  EXPECT_LE(std::abs(it->phase_error_steps), result.physics.force.phase_error_limit_steps + 1e-9);
 }
 
 TEST(SimulatorRunnerTest, MotorAuthorityEnvelopeUsesRotorSpeedNotRequestedSpeed) {
@@ -1345,7 +1366,7 @@ TEST(SimulatorRunnerTest, MotorAuthorityEnvelopeUsesRotorSpeedNotRequestedSpeed)
   simulator.set_motor_targets(8000.0, 8000.0);
   simulator.set_emitted_steps(10.0, 10.0);
   simulator.step(1.0 / 833.0);
-  EXPECT_NEAR(simulator.diagnostics().motor_force_limit_n, simulator.physics().max_force_n, 1e-9);
+  EXPECT_NEAR(simulator.diagnostics().motor_force_limit_n, simulator.physics().force.max_force_n, 1e-9);
 
   double minimum_limit = simulator.diagnostics().motor_force_limit_n;
   for (int step = 1; step < 300; ++step) {
@@ -1353,13 +1374,13 @@ TEST(SimulatorRunnerTest, MotorAuthorityEnvelopeUsesRotorSpeedNotRequestedSpeed)
     simulator.step(1.0 / 833.0);
     minimum_limit = std::min(minimum_limit, simulator.diagnostics().motor_force_limit_n);
   }
-  EXPECT_LT(minimum_limit, simulator.physics().max_force_n * 0.95);
+  EXPECT_LT(minimum_limit, simulator.physics().force.max_force_n * 0.95);
 }
 
 TEST(SimulatorRunnerTest, InitialPitchDoesNotCreateMotorPhaseOrMissedSteps) {
   for (const double initial_pitch_deg : {67.0, -67.0}) {
     BalancerSimulator::Config config;
-    config.initial_pitch_deg = initial_pitch_deg;
+    config.initial.pitch_deg = initial_pitch_deg;
     config.com_angle_offset_rad = 0.0;
     BalancerSimulator simulator(config);
     simulator.set_emitted_steps(0.0, 0.0);
@@ -1375,13 +1396,13 @@ TEST(SimulatorRunnerTest, InitialPitchDoesNotCreateMotorPhaseOrMissedSteps) {
 TEST(SimulatorRunnerTest, ElectricalBraceLimitsOutwardPitchSymmetrically) {
   for (const double sign : {1.0, -1.0}) {
     BalancerSimulator::Config config;
-    config.physics_profile = PhysicsProfile::StepperPhaseElectrical;
-    config.initial_pitch_deg = sign * 45.0;
+    config.profile = PhysicsProfile::StepperPhaseElectrical;
+    config.initial.pitch_deg = sign * 45.0;
     config.com_angle_offset_rad = 0.0;
-    config.brace_enabled = true;
-    config.brace_pitch_deg = 45.0;
-    config.brace_stiffness_nm_per_rad = 40.0;
-    config.brace_damping_nm_s_per_rad = 0.8;
+    config.brace.enabled = true;
+    config.brace.pitch_deg = 45.0;
+    config.brace.stiffness_nm_per_rad = 40.0;
+    config.brace.damping_nm_s_per_rad = 0.8;
 
     BalancerSimulator simulator(config);
     simulator.set_motor_targets(0.0, 0.0);
@@ -1401,8 +1422,8 @@ TEST(SimulatorRunnerTest, ElectricalBraceLimitsOutwardPitchSymmetrically) {
 
 TEST(SimulatorRunnerTest, ElectricalTractionUsesFullHorizontalGroundSupportAtLargePitch) {
   BalancerSimulator::Config config;
-  config.physics_profile = PhysicsProfile::StepperPhaseElectrical;
-  config.initial_pitch_deg = 67.0;
+  config.profile = PhysicsProfile::StepperPhaseElectrical;
+  config.initial.pitch_deg = 67.0;
   config.com_angle_offset_rad = 0.0;
 
   BalancerSimulator simulator(config);
@@ -1441,15 +1462,15 @@ TEST(SimulatorRunnerTest, ElectricalTractionUsesCoupledContactForceAtLargePitch)
   const double expected_contact_force = mass * expected_x_ddot;
 
   BalancerSimulator::Config config;
-  config.physics_profile = PhysicsProfile::StepperPhaseElectrical;
-  config.initial_pitch_deg = initial_pitch_deg;
+  config.profile = PhysicsProfile::StepperPhaseElectrical;
+  config.initial.pitch_deg = initial_pitch_deg;
   config.com_angle_offset_rad = 0.0;
-  auto physics = BalancerSimulator::physics_for_profile(config.physics_profile);
-  physics.cart_damping = 0.0;
-  physics.rolling_resistance_force_n = 0.0;
-  physics.static_breakaway_force_n = 0.0;
-  physics.pitch_damping = 0.0;
-  physics.stepper_motor_relative_damping_nm_s_per_rad = 0.0;
+  auto physics = BalancerSimulator::physics_for_profile(config.profile);
+  physics.body.cart_damping = 0.0;
+  physics.contact.rolling_resistance_force_n = 0.0;
+  physics.contact.static_breakaway_force_n = 0.0;
+  physics.body.pitch_damping = 0.0;
+  physics.stepper.motor_relative_damping_nm_s_per_rad = 0.0;
   config.physics_override = physics;
 
   BalancerSimulator simulator(config);
@@ -1510,17 +1531,17 @@ TEST(SimulatorRunnerTest, BracedRecoveryAtControllerShutdownAngleUsesSettledEsti
     for (const double angle : brace_angles) {
       SimulatorScenario scenario;
       scenario.name = "braced_recovery_sweep";
-      scenario.physics_profile = PhysicsProfile::StepperPhaseElectrical;
+      scenario.plant.profile = PhysicsProfile::StepperPhaseElectrical;
       scenario.duration_s = 20.0;
-      scenario.initial_pitch_deg = sign * angle;
+      scenario.plant.initial.pitch_deg = sign * angle;
       // Keep the estimator on its normal startup path. In particular, this is
       // intentionally not seeded with the true fallen angle.
-      scenario.initial_fused_pitch_deg = 0.0;
-      scenario.brace_enabled = true;
-      scenario.brace_pitch_deg = angle;
-      scenario.brace_stiffness_nm_per_rad = 40.0;
-      scenario.brace_damping_nm_s_per_rad = 0.8;
-      scenario.joy_segments.push_back(SimulatorJoySegment{
+      scenario.imu.initial_fused_pitch_deg = 0.0;
+      scenario.plant.brace.enabled = true;
+      scenario.plant.brace.pitch_deg = angle;
+      scenario.plant.brace.stiffness_nm_per_rad = 40.0;
+      scenario.plant.brace.damping_nm_s_per_rad = 0.8;
+      scenario.inputs.joy_segments.push_back(SimulatorJoySegment{
           .start_s = recovery_command_start_s,
           .duration_s = 10.0,
           .forward = sign * 0.25,
@@ -1577,6 +1598,29 @@ TEST(SimulatorRunnerTest, BracedRecoveryAtControllerShutdownAngleUsesSettledEsti
   }
 }
 
+TEST(SimulatorRunnerTest, OfflineMotorFixtureCannotOverrideActiveControl) {
+  ScopedStateFeedbackConfig restore;
+  ConfigPid::load((std::filesystem::path(BALANCER_REPO_ROOT) / "pid.conf").string());
+  SimulatorScenario scenario;
+  scenario.plant.profile = PhysicsProfile::StepperPhaseElectrical;
+  SimulatorEngine active(scenario);
+  EXPECT_THROW(active.step(100.0), std::invalid_argument);
+  EXPECT_EQ(active.current_time_us(), 0u);
+
+  scenario.plant.brace.enabled = true;
+  scenario.plant.initial.pitch_deg = 67.0;
+  SimulatorEngine braced(scenario);
+  EXPECT_THROW(braced.step(kMaxSps + 1.0), std::invalid_argument);
+  EXPECT_THROW(braced.step(std::numeric_limits<double>::quiet_NaN()), std::invalid_argument);
+  EXPECT_EQ(braced.step(-500.0).left_sps, -500.0);
+  braced.set_joystick(0.06, 0.0);
+  EXPECT_THROW(braced.step(-500.0), std::invalid_argument);
+  EXPECT_EQ(braced.current_time_us(), 2500u);
+  braced.step();
+  braced.set_joystick(0.0, 0.0);
+  EXPECT_THROW(braced.step(-500.0), std::invalid_argument);
+}
+
 TEST(SimulatorRunnerTest, ProductionControllerRecoversFromSixtySevenDegreeBrace) {
   ScopedStateFeedbackConfig restore;
   ConfigPid::load((std::filesystem::path(BALANCER_REPO_ROOT) / "pid.conf").string());
@@ -1586,29 +1630,29 @@ TEST(SimulatorRunnerTest, ProductionControllerRecoversFromSixtySevenDegreeBrace)
 
   SimulatorScenario scenario;
   scenario.name = "production_controller_67_degree_brace_recovery";
-  scenario.physics_profile = PhysicsProfile::StepperPhaseElectrical;
+  scenario.plant.profile = PhysicsProfile::StepperPhaseElectrical;
   scenario.duration_s = 23.0;
-  scenario.initial_pitch_deg = 67.0;
-  scenario.initial_fused_pitch_deg = 0.0;
-  scenario.brace_enabled = true;
-  scenario.brace_pitch_deg = 67.0;
-  scenario.brace_stiffness_nm_per_rad = 40.0;
-  scenario.brace_damping_nm_s_per_rad = 0.8;
-  scenario.joy_segments.push_back(SimulatorJoySegment{
+  scenario.plant.initial.pitch_deg = 67.0;
+  scenario.imu.initial_fused_pitch_deg = 0.0;
+  scenario.plant.brace.enabled = true;
+  scenario.plant.brace.pitch_deg = 67.0;
+  scenario.plant.brace.stiffness_nm_per_rad = 40.0;
+  scenario.plant.brace.damping_nm_s_per_rad = 0.8;
+  scenario.inputs.joy_segments.push_back(SimulatorJoySegment{
       .start_s = 10.0, .duration_s = 13.0, .forward = 0.06,
       .forward_end = 0.06});
 
   auto physics = BalancerSimulator::physics_for_profile(
       PhysicsProfile::StepperPhaseElectrical);
-  physics.stepper_current_limit_a = 2.0;
-  physics.stepper_bus_voltage_v = 12.6;
-  physics.traction_coefficient = 1.0;
+  physics.stepper.current_limit_a = 2.0;
+  physics.stepper.bus_voltage_v = 12.6;
+  physics.contact.traction_coefficient = 1.0;
   physics.max_physical_integration_step_s = 62.5e-6;
-  scenario.physics_override = physics;
+  scenario.plant.physics_override = physics;
   // 200 g at -3 mm: M += 0.2 kg, H += m*z, J += m*z^2.
-  scenario.total_mass_scale = 1.232 / 1.032;
-  scenario.first_mass_moment_scale = 0.06132 / 0.06192;
-  scenario.pitch_inertia_scale = 0.0045018 / 0.0045;
+  scenario.plant.mass_scale.total_mass = 1.232 / 1.032;
+  scenario.plant.mass_scale.first_mass_moment = 0.06132 / 0.06192;
+  scenario.plant.mass_scale.pitch_inertia = 0.0045018 / 0.0045;
 
   const auto result = run_simulator_scenario_with_loaded_pid(scenario);
   ASSERT_FALSE(result.rows.empty());
@@ -1746,12 +1790,12 @@ TEST(SimulatorRunnerTest, BracedRecoveryCancellationReinhibitsOutsideSafeRegion)
 
   SimulatorScenario scenario;
   scenario.name = "braced_recovery_cancel";
-  scenario.physics_profile = PhysicsProfile::StepperPhaseElectrical;
+  scenario.plant.profile = PhysicsProfile::StepperPhaseElectrical;
   scenario.duration_s = 14.0;
-  scenario.initial_pitch_deg = 55.0;
-  scenario.brace_enabled = true;
-  scenario.brace_pitch_deg = 55.0;
-  scenario.joy_segments.push_back(SimulatorJoySegment{
+  scenario.plant.initial.pitch_deg = 55.0;
+  scenario.plant.brace.enabled = true;
+  scenario.plant.brace.pitch_deg = 55.0;
+  scenario.inputs.joy_segments.push_back(SimulatorJoySegment{
       .start_s = 8.0, .duration_s = 0.5, .forward = 0.25, .forward_end = 0.25});
 
   const auto result = run_simulator_scenario_with_loaded_pid(scenario);
@@ -1773,17 +1817,17 @@ TEST(SimulatorRunnerTest, BracedPlantSupportsRepeatedRecoveryPlacement) {
 
   SimulatorScenario scenario;
   scenario.name = "braced_recovery_repeated";
-  scenario.physics_profile = PhysicsProfile::StepperPhaseElectrical;
+  scenario.plant.profile = PhysicsProfile::StepperPhaseElectrical;
   scenario.duration_s = 58.0;
-  scenario.initial_pitch_deg = 55.0;
-  scenario.brace_enabled = true;
-  scenario.brace_pitch_deg = 55.0;
-  scenario.joy_segments = {
+  scenario.plant.initial.pitch_deg = 55.0;
+  scenario.plant.brace.enabled = true;
+  scenario.plant.brace.pitch_deg = 55.0;
+  scenario.inputs.joy_segments = {
       SimulatorJoySegment{.start_s = 8.0, .duration_s = 8.0, .forward = 0.25, .forward_end = 0.25},
       SimulatorJoySegment{.start_s = 28.0, .duration_s = 8.0, .forward = 0.25, .forward_end = 0.25},
       SimulatorJoySegment{.start_s = 48.0, .duration_s = 8.0, .forward = -0.25, .forward_end = -0.25},
   };
-  scenario.brace_rest_events = {
+  scenario.inputs.brace_rest_events = {
       SimulatorBraceRestEvent{.start_s = 24.0, .pitch_deg = 55.0},
       SimulatorBraceRestEvent{.start_s = 44.0, .pitch_deg = -55.0},
   };
@@ -1806,14 +1850,14 @@ TEST(SimulatorRunnerTest, MotorForceAppliesSymmetricReactionTorqueBeforeTireForc
   for (size_t index = 0; index < pitch_accels.size(); ++index) {
     const double direction = index == 0 ? 1.0 : -1.0;
     BalancerSimulator::Config config;
-    config.initial_pitch_deg = 0.0;
+    config.initial.pitch_deg = 0.0;
     config.com_angle_offset_rad = 0.0;
     config.physics_override =
         BalancerSimulator::physics_for_profile(PhysicsProfile::Realistic);
-    config.physics_override->motor_tau_s = 0.0;
-    config.physics_override->motor_velocity_damping = 0.0;
-    config.physics_override->tire_stiffness_n_per_m = 0.0;
-    config.physics_override->tire_damping_n_s_per_m = 0.0;
+    config.physics_override->force.motor_tau_s = 0.0;
+    config.physics_override->force.motor_velocity_damping = 0.0;
+    config.physics_override->force.tire_stiffness_n_per_m = 0.0;
+    config.physics_override->force.tire_damping_n_s_per_m = 0.0;
     BalancerSimulator simulator(config);
     simulator.set_emitted_steps(direction, direction);
 
@@ -1839,12 +1883,12 @@ TEST(SimulatorRunnerTest, MotorForceAppliesSymmetricReactionTorqueBeforeTireForc
 TEST(SimulatorRunnerTest, ChassisPitchRateContributesToMotorSpeedAndAuthorityEnvelope) {
   for (const double initial_pitch_deg : {5.0, -5.0}) {
     BalancerSimulator::Config config;
-    config.initial_pitch_deg = initial_pitch_deg;
+    config.initial.pitch_deg = initial_pitch_deg;
     config.com_angle_offset_rad = 0.0;
     config.physics_override =
         BalancerSimulator::physics_for_profile(PhysicsProfile::Realistic);
-    config.physics_override->tire_stiffness_n_per_m = 0.0;
-    config.physics_override->tire_damping_n_s_per_m = 0.0;
+    config.physics_override->force.tire_stiffness_n_per_m = 0.0;
+    config.physics_override->force.tire_damping_n_s_per_m = 0.0;
     BalancerSimulator simulator(config);
     simulator.set_emitted_steps(0.0, 0.0);
 
@@ -1858,8 +1902,8 @@ TEST(SimulatorRunnerTest, ChassisPitchRateContributesToMotorSpeedAndAuthorityEnv
 
     simulator.step(0.0);
     const double expected_limit =
-        simulator.physics().max_force_n *
-        std::clamp(1.0 - std::abs(relative_speed) / simulator.physics().no_load_speed_mps,
+        simulator.physics().force.max_force_n *
+        std::clamp(1.0 - std::abs(relative_speed) / simulator.physics().force.no_load_speed_mps,
                    0.0, 1.0);
     EXPECT_NEAR(simulator.diagnostics().motor_force_limit_n, expected_limit, 1e-12);
     EXPECT_NE(simulator.diagnostics().phase_error_steps, 0.0);
@@ -1909,7 +1953,6 @@ TEST(SimulatorReferenceTest, StateFeedbackReferenceProfilesExposeArchitectureBou
   ScopedStateFeedbackConfig restore;
   ConfigPid::load(sim_pid_path());
   ConfigPid::values.velocity_damping_per_s = 0.0;
-  ConfigPid::values.velocity_I = 0.0;
   ConfigPid::values.balance_max_sps = 12000.0;
 
   struct Candidate {
@@ -1952,10 +1995,10 @@ TEST(SimulatorReferenceTest, StateFeedbackReferenceProfilesExposeArchitectureBou
     for (const auto profile : profiles) {
       SimulatorScenario scenario;
       scenario.name = candidate.name;
-      scenario.initial_pitch_deg = 0.0;
+      scenario.plant.initial.pitch_deg = 0.0;
       scenario.duration_s = 8.0;
-      scenario.physics_profile = profile;
-      scenario.disturbances.push_back(SimulatorDisturbance{
+      scenario.plant.profile = profile;
+      scenario.inputs.disturbances.push_back(SimulatorDisturbance{
           .kind = SimulatorDisturbanceKind::Step,
           .start_s = 1.0,
           .duration_s = 0.10,
@@ -1987,24 +2030,24 @@ TEST(SimulatorReferenceTest, DirectActuatorReferenceProfileIsExplicitlyDistinct)
   const auto stress = BalancerSimulator::physics_for_profile(PhysicsProfile::ActuatorStress);
   const auto nominal = BalancerSimulator::physics_for_profile(PhysicsProfile::Realistic);
 
-  EXPECT_TRUE(ideal.direct_force);
-  EXPECT_TRUE(retired_simple.direct_force);
-  EXPECT_FALSE(nominal.direct_force);
-  EXPECT_FALSE(stress.direct_force);
-  EXPECT_FALSE(retired_no_slip.direct_force);
+  EXPECT_TRUE(ideal.uses_direct_force());
+  EXPECT_TRUE(retired_simple.uses_direct_force());
+  EXPECT_FALSE(nominal.uses_direct_force());
+  EXPECT_FALSE(stress.uses_direct_force());
+  EXPECT_FALSE(retired_no_slip.uses_direct_force());
   const auto stepper = BalancerSimulator::physics_for_profile(PhysicsProfile::StepperPhase);
-  EXPECT_FALSE(stepper.direct_force);
-  EXPECT_TRUE(stepper.stepper_phase);
-  EXPECT_DOUBLE_EQ(stepper.max_force_n,
+  EXPECT_FALSE(stepper.uses_direct_force());
+  EXPECT_TRUE(stepper.uses_stepper());
+  EXPECT_DOUBLE_EQ(stepper.force.max_force_n,
                    BalancerSimulator::HardwareNominal::stepper_combined_force_n);
-  EXPECT_TRUE(retired_no_slip.stepper_phase);
-  EXPECT_TRUE(retired_no_slip.stepper_phase_electrical);
-  EXPECT_DOUBLE_EQ(ideal.motor_tau_s, 0.0);
-  EXPECT_DOUBLE_EQ(nominal.motor_tau_s, 0.002);
-  EXPECT_DOUBLE_EQ(stress.motor_tau_s, 0.020);
-  EXPECT_GT(ideal.direct_force_per_sps, 0.0);
-  EXPECT_DOUBLE_EQ(ideal.direct_force_per_sps, retired_simple.direct_force_per_sps);
-  EXPECT_DOUBLE_EQ(retired_no_slip.stepper_current_limit_a,
+  EXPECT_TRUE(retired_no_slip.uses_stepper());
+  EXPECT_TRUE(retired_no_slip.uses_electrical_stepper());
+  EXPECT_DOUBLE_EQ(ideal.force.motor_tau_s, 0.0);
+  EXPECT_DOUBLE_EQ(nominal.force.motor_tau_s, 0.002);
+  EXPECT_DOUBLE_EQ(stress.force.motor_tau_s, 0.020);
+  EXPECT_GT(ideal.force.direct_force_per_sps, 0.0);
+  EXPECT_DOUBLE_EQ(ideal.force.direct_force_per_sps, retired_simple.force.direct_force_per_sps);
+  EXPECT_DOUBLE_EQ(retired_no_slip.stepper.current_limit_a,
                    BalancerSimulator::HardwareNominal::stepper_current_limit_a);
 }
 
@@ -2016,15 +2059,14 @@ TEST(SimulatorReferenceTest, DirectActuatorKeepsIdealForceCompatibilityAlias) {
   EXPECT_EQ(BalancerSimulator::profile_name(PhysicsProfile::IdealForce), "direct_actuator");
   const auto direct = BalancerSimulator::physics_for_profile(PhysicsProfile::DirectActuator);
   const auto compatibility = BalancerSimulator::physics_for_profile(PhysicsProfile::IdealForce);
-  EXPECT_EQ(direct.direct_force, compatibility.direct_force);
-  EXPECT_DOUBLE_EQ(direct.direct_force_per_sps, compatibility.direct_force_per_sps);
+  EXPECT_EQ(direct.uses_direct_force(), compatibility.uses_direct_force());
+  EXPECT_DOUBLE_EQ(direct.force.direct_force_per_sps, compatibility.force.direct_force_per_sps);
 }
 
 TEST(SimulatorModelIdentificationTest, RetiredActuatorAliasIsReportedWithoutOldModel) {
   ScopedStateFeedbackConfig restore;
   ConfigPid::load(sim_pid_path());
   ConfigPid::values.velocity_damping_per_s = 0.0;
-  ConfigPid::values.velocity_I = 0.0;
   ConfigPid::values.velocity_pitch_limit_deg = 0.0;
   ConfigPid::values.pitch_rate_gain = 350.0;
   ConfigPid::values.pitch_accel_gain = 0.0;
@@ -2040,11 +2082,11 @@ TEST(SimulatorModelIdentificationTest, RetiredActuatorAliasIsReportedWithoutOldM
   }};
   const auto physics =
       BalancerSimulator::physics_for_profile(PhysicsProfile::RetiredNoSlipActuator);
-  std::cout << "no_slip_parameters max_force_n=" << physics.max_force_n
-            << " no_load_speed_mps=" << physics.no_load_speed_mps
-            << " command_delay_s=" << physics.command_delay_s
-            << " motor_tau_s=" << physics.motor_tau_s
-            << " force_per_sps=" << physics.direct_force_per_sps << '\n';
+  std::cout << "no_slip_parameters max_force_n=" << physics.force.max_force_n
+            << " no_load_speed_mps=" << physics.force.no_load_speed_mps
+            << " command_delay_s=" << physics.force.command_delay_s
+            << " motor_tau_s=" << physics.force.motor_tau_s
+            << " force_per_sps=" << physics.force.direct_force_per_sps << '\n';
 
   struct NoSlipCandidate {
     const char* name;
@@ -2069,12 +2111,12 @@ TEST(SimulatorModelIdentificationTest, RetiredActuatorAliasIsReportedWithoutOldM
             {"direct80_fast_high_speed", 80.0 * Config::meters_per_step, 0.002, 0.005, 2.0, true},
             {"direct40_fast_no_speed_limit", 40.0 * Config::meters_per_step, 0.002, 0.005, 2.0, false}}}) {
     auto candidate_physics = physics;
-    candidate_physics.force_from_velocity_error = false;
-    candidate_physics.direct_force_per_sps = candidate.force_per_sps;
-    candidate_physics.motor_tau_s = candidate.tau_s;
-    candidate_physics.command_delay_s = candidate.delay_s;
-    candidate_physics.no_load_speed_mps = candidate.no_load_speed_mps;
-    candidate_physics.speed_dependent_force_limit = candidate.speed_dependent_force_limit;
+    candidate_physics.force.force_from_velocity_error = false;
+    candidate_physics.force.direct_force_per_sps = candidate.force_per_sps;
+    candidate_physics.force.motor_tau_s = candidate.tau_s;
+    candidate_physics.force.command_delay_s = candidate.delay_s;
+    candidate_physics.force.no_load_speed_mps = candidate.no_load_speed_mps;
+    candidate_physics.force.speed_dependent_force_limit = candidate.speed_dependent_force_limit;
     for (const double pitch_gain : {6000.0, 8000.0}) {
       ConfigPid::values.pitch_gain = pitch_gain;
       std::cout << "no_slip_candidate name=" << candidate.name << " kp=" << pitch_gain;
@@ -2083,7 +2125,7 @@ TEST(SimulatorModelIdentificationTest, RetiredActuatorAliasIsReportedWithoutOldM
                 {"state_b", 9.0, 0.0, 1800.0}}}) {
         auto candidate_scenario = attitude_recovery_scenario(PhysicsProfile::RetiredNoSlipActuator,
                                                               initial);
-        candidate_scenario.physics_override = candidate_physics;
+        candidate_scenario.plant.physics_override = candidate_physics;
         const auto candidate_result =
             run_simulator_scenario_with_loaded_pid(candidate_scenario);
         std::cout << ' ' << initial.name << "=" << (candidate_result.fell ? "fall" : "hold")
@@ -2096,8 +2138,8 @@ TEST(SimulatorModelIdentificationTest, RetiredActuatorAliasIsReportedWithoutOldM
 
   {
     auto reference = attitude_recovery_scenario(PhysicsProfile::DirectActuator, states[0]);
-    reference.physics_override = BalancerSimulator::physics_for_profile(PhysicsProfile::DirectActuator);
-    reference.physics_override->cart_damping = 1.0;
+    reference.plant.physics_override = BalancerSimulator::physics_for_profile(PhysicsProfile::DirectActuator);
+    reference.plant.physics_override->body.cart_damping = 1.0;
     ConfigPid::values.pitch_gain = 6000.0;
     const auto result = run_simulator_scenario_with_loaded_pid(reference);
     std::cout << "no_slip_control_reference direct_actuator_cart1 fell=" << result.fell
@@ -2198,7 +2240,6 @@ TEST(SimulatorModelIdentificationTest, KnownAttitudeColdStartIsMeasuredSeparatel
   ScopedStateFeedbackConfig restore;
   ConfigPid::load(sim_pid_path());
   ConfigPid::values.velocity_damping_per_s = 0.0;
-  ConfigPid::values.velocity_I = 0.0;
   ConfigPid::values.velocity_pitch_limit_deg = 0.0;
   ConfigPid::values.pitch_rate_gain = 350.0;
   ConfigPid::values.pitch_accel_gain = 0.0;
@@ -2216,8 +2257,8 @@ TEST(SimulatorModelIdentificationTest, KnownAttitudeColdStartIsMeasuredSeparatel
     for (const double known_pitch_deg : {45.0, 50.0}) {
       auto known_attitude = estimator_limited;
       known_attitude.name = "recovery_known_attitude";
-      known_attitude.initial_pitch_deg = known_pitch_deg;
-      known_attitude.initial_fused_pitch_deg = known_pitch_deg;
+      known_attitude.plant.initial.pitch_deg = known_pitch_deg;
+      known_attitude.imu.initial_fused_pitch_deg = known_pitch_deg;
       const auto known_result = run_simulator_scenario_with_loaded_pid(known_attitude);
       ASSERT_FALSE(known_result.rows.empty());
       std::cout << " known_pitch_deg=" << known_pitch_deg
@@ -2239,7 +2280,6 @@ TEST(SimulatorModelIdentificationTest, EstimatorLimitedColdStartBoundaryIsMeasur
   ScopedStateFeedbackConfig restore;
   ConfigPid::load(sim_pid_path());
   ConfigPid::values.velocity_damping_per_s = 0.0;
-  ConfigPid::values.velocity_I = 0.0;
   ConfigPid::values.velocity_pitch_limit_deg = 0.0;
   ConfigPid::values.pitch_rate_gain = 350.0;
   ConfigPid::values.pitch_accel_gain = 0.0;
@@ -2285,7 +2325,6 @@ TEST(SimulatorModelIdentificationTest, RetiredNoSlipAliasDoesNotReintroduceOuter
   ConfigPid::load(sim_pid_path());
   ConfigPid::values.pitch_rate_gain = 350.0;
   ConfigPid::values.pitch_accel_gain = 0.0;
-  ConfigPid::values.velocity_I = 0.001;
 
   struct OuterCandidate {
     const char* name;
@@ -2334,57 +2373,6 @@ TEST(SimulatorModelIdentificationTest, RetiredNoSlipAliasDoesNotReintroduceOuter
   }
 }
 
-TEST(SimulatorModelIdentificationTest, ComAcquisitionEnvelopeUsesMaintainedProfilesAndAlias) {
-  ScopedStateFeedbackConfig restore;
-  ConfigPid::load(sim_pid_path());
-  ConfigPid::values.pitch_gain = 8000.0;
-  ConfigPid::values.pitch_rate_gain = 350.0;
-  ConfigPid::values.pitch_accel_gain = 0.0;
-  ConfigPid::values.velocity_control_cutoff_hz = 0.5;
-  ConfigPid::values.velocity_damping_per_s = 2.0;
-  ConfigPid::values.velocity_pitch_limit_deg = 2.0;
-  ConfigPid::values.velocity_I = 0.001;
-
-  for (const auto profile : {PhysicsProfile::DirectActuator,
-                             PhysicsProfile::RetiredNoSlipActuator}) {
-    for (const double offset_rad : {0.002, 0.004, 0.006, 0.008, 0.010, 0.012, 0.015, 0.020,
-                                    -0.002, -0.004, -0.006, -0.008, -0.010, -0.012, -0.015,
-                                    -0.020}) {
-      SimulatorScenario scenario;
-      scenario.name = "com_acquisition_envelope";
-      scenario.duration_s = 30.0;
-      scenario.physics_profile = profile;
-      scenario.com_angle_offset_rad = offset_rad;
-      const auto result = run_simulator_scenario_with_loaded_pid(scenario);
-      ASSERT_FALSE(result.rows.empty());
-      double trust_time_s = std::numeric_limits<double>::infinity();
-      double max_abs_velocity_sps = 0.0;
-      double max_abs_pitch_deg = 0.0;
-      uint32_t block_reason_mask = 0;
-      for (const auto& row : result.rows) {
-        if (row.trim_trusted > 0.5 && !std::isfinite(trust_time_s)) trust_time_s = row.sim_time_s;
-        max_abs_velocity_sps =
-            std::max(max_abs_velocity_sps,
-                     std::abs(row.plant_velocity / Config::meters_per_step));
-        max_abs_pitch_deg = std::max(max_abs_pitch_deg, std::abs(row.plant_pitch_deg));
-        if (row.trim_learning_block_reason < 32) {
-          block_reason_mask |= 1U << row.trim_learning_block_reason;
-        }
-      }
-      std::cout << "com_acquisition profile=" << BalancerSimulator::profile_name(profile)
-                << " offset_mrad=" << offset_rad * 1000.0
-                << " trusted=" << std::isfinite(trust_time_s)
-                << " trust_time_s=" << trust_time_s
-                << " final_trim_deg=" << result.rows.back().com_trim_deg
-                << " final_trim_error_deg="
-                << (result.rows.back().com_trim_deg + offset_rad * 180.0 / M_PI)
-                << " max_pitch_deg=" << max_abs_pitch_deg
-                << " max_velocity_sps=" << max_abs_velocity_sps
-                << " block_reason_mask=" << block_reason_mask << '\n';
-    }
-  }
-}
-
 TEST(SimulatorReferenceTest, VelocityControlCutoffIsSeparateFromObserverAndObservable) {
   ScopedStateFeedbackConfig restore;
   ConfigPid::load(sim_pid_path());
@@ -2392,7 +2380,6 @@ TEST(SimulatorReferenceTest, VelocityControlCutoffIsSeparateFromObserverAndObser
   ConfigPid::values.pitch_rate_gain = 500.0;
   ConfigPid::values.pitch_accel_gain = 0.0;
   ConfigPid::values.velocity_damping_per_s = 13.0;
-  ConfigPid::values.velocity_I = 0.0;
   ConfigPid::values.balance_max_sps = 12000.0;
 
   for (const double cutoff_hz : {10.0, 5.0, 3.0, 2.0, 1.0}) {
@@ -2400,8 +2387,8 @@ TEST(SimulatorReferenceTest, VelocityControlCutoffIsSeparateFromObserverAndObser
     SimulatorScenario scenario;
     scenario.name = "velocity_cutoff";
     scenario.duration_s = 8.0;
-    scenario.physics_profile = PhysicsProfile::DirectActuator;
-    scenario.joy_segments = {
+    scenario.plant.profile = PhysicsProfile::DirectActuator;
+    scenario.inputs.joy_segments = {
         SimulatorJoySegment{.start_s = 1.0, .duration_s = 2.0, .forward = 0.35},
         SimulatorJoySegment{.start_s = 4.0, .duration_s = 2.0, .forward = -0.35},
     };
@@ -2431,7 +2418,6 @@ TEST(SimulatorReferenceTest, AccelerationFeedbackReferenceSweepIsObservable) {
   ConfigPid::values.pitch_gain = 6000.0;
   ConfigPid::values.pitch_rate_gain = 500.0;
   ConfigPid::values.velocity_damping_per_s = 0.0;
-  ConfigPid::values.velocity_I = 0.0;
   ConfigPid::values.balance_max_sps = 12000.0;
 
   for (const double accel_gain : {0.0, 8.0, 16.0, 32.0}) {
@@ -2439,8 +2425,8 @@ TEST(SimulatorReferenceTest, AccelerationFeedbackReferenceSweepIsObservable) {
     SimulatorScenario scenario;
     scenario.name = "acceleration_feedback";
     scenario.duration_s = 8.0;
-    scenario.physics_profile = PhysicsProfile::DirectActuator;
-    scenario.disturbances.push_back(SimulatorDisturbance{
+    scenario.plant.profile = PhysicsProfile::DirectActuator;
+    scenario.inputs.disturbances.push_back(SimulatorDisturbance{
         .kind = SimulatorDisturbanceKind::Step,
         .start_s = 1.0,
         .duration_s = 0.10,
@@ -2464,7 +2450,6 @@ TEST(SimulatorReferenceTest, GyroDisturbanceSensitivityIsMeasuredAroundHardwareB
   ScopedStateFeedbackConfig restore;
   ConfigPid::load(sim_pid_path());
   ConfigPid::values.velocity_damping_per_s = 0.0;
-  ConfigPid::values.velocity_I = 0.0;
   ConfigPid::values.balance_max_sps = 12000.0;
 
   struct Candidate {
@@ -2489,9 +2474,9 @@ TEST(SimulatorReferenceTest, GyroDisturbanceSensitivityIsMeasuredAroundHardwareB
       SimulatorScenario scenario;
       scenario.name = candidate.name;
       scenario.duration_s = 3.0;
-      scenario.physics_profile = PhysicsProfile::DirectActuator;
-      scenario.gyro_pitch_disturbance_frequency_hz = frequency_hz;
-      scenario.gyro_pitch_disturbance_amplitude_rad_s = 0.10;
+      scenario.plant.profile = PhysicsProfile::DirectActuator;
+      scenario.imu.gyro_pitch_disturbance_frequency_hz = frequency_hz;
+      scenario.imu.gyro_pitch_disturbance_amplitude_rad_s = 0.10;
       const auto result = run_simulator_scenario_with_loaded_pid(scenario);
       ASSERT_FALSE(result.rows.empty());
       double command_squared = 0.0;
@@ -2523,7 +2508,6 @@ TEST(SimulatorReferenceTest, StateFeedbackPitchRateNeighborhoodIsMappedOnReferen
   ScopedStateFeedbackConfig restore;
   ConfigPid::load(sim_pid_path());
   ConfigPid::values.velocity_damping_per_s = 0.0;
-  ConfigPid::values.velocity_I = 0.0;
   ConfigPid::values.pitch_accel_gain = 0.0;
 
   const std::array<double, 5> pitch_gains = {6000.0, 7000.0, 8000.0, 9000.0, 10000.0};
@@ -2581,7 +2565,6 @@ TEST(SimulatorReferenceTest, PitchGainRecoveryEnvelopeAndColdStartAreMapped) {
   ConfigPid::values.pitch_rate_gain = 350.0;
   ConfigPid::values.pitch_accel_gain = 0.0;
   ConfigPid::values.velocity_damping_per_s = 0.0;
-  ConfigPid::values.velocity_I = 0.0;
 
   const std::array<RecoveryInitialState, 20> states = {{
       {"pitch_p1", 1.0, 0.0, 0.0},
@@ -2701,7 +2684,7 @@ TEST(SimulatorReferenceTest, PitchGainRecoveryEnvelopeAndColdStartAreMapped) {
       SimulatorScenario neutral;
       neutral.name = "attitude_recovery_neutral";
       neutral.duration_s = 180.0;
-      neutral.physics_profile = profile;
+      neutral.plant.profile = profile;
       const auto neutral_result = run_simulator_scenario_with_loaded_pid(neutral);
       ASSERT_FALSE(neutral_result.rows.empty());
       const double neutral_rate_rms = signal_rms_in_window(
@@ -2787,7 +2770,6 @@ TEST(SimulatorReferenceTest, SlowSimpleVelocityBaselineIsMappedInsideRecoveryEnv
   ConfigPid::values.pitch_gain = kOneThirtySecondPitchGain;
   ConfigPid::values.pitch_rate_gain = 350.0;
   ConfigPid::values.pitch_accel_gain = 0.0;
-  ConfigPid::values.velocity_I = 0.0;
   ConfigPid::values.velocity_pitch_limit_deg = 2.0;
 
   for (const double cutoff_hz : {0.5, 1.0, 1.5}) {
@@ -2925,7 +2907,6 @@ TEST(SimulatorReferenceTest, IsolatedVelocitySignIsSymmetricAndBounded) {
   ConfigPid::values.pitch_accel_gain = 0.0;
   ConfigPid::values.velocity_control_cutoff_hz = 3.0;
   ConfigPid::values.velocity_damping_per_s = 8.0;
-  ConfigPid::values.velocity_I = 0.0;
 
   const auto positive = run_simulator_scenario_with_loaded_pid(
       isolated_velocity_sign_scenario(PhysicsProfile::DirectActuator, 0.10));
@@ -2948,123 +2929,10 @@ TEST(SimulatorReferenceTest, IsolatedVelocitySignIsSymmetricAndBounded) {
   EXPECT_NEAR(positive_final, -negative_final, 0.02);
 }
 
-TEST(SimulatorReferenceTest, LargerStaticComOffsetsAcquireWithoutDynamicTrimDrift) {
-  ScopedStateFeedbackConfig restore;
-  ConfigPid::load(sim_pid_path());
-  ConfigPid::values.pitch_gain = kOneThirtySecondPitchGain;
-  ConfigPid::values.pitch_rate_gain = 350.0;
-  ConfigPid::values.pitch_accel_gain = 0.0;
-  ConfigPid::values.velocity_control_cutoff_hz = 3.0;
-  ConfigPid::values.velocity_damping_per_s = 8.0;
-  ConfigPid::values.velocity_I = 0.001;
-  ConfigPid::values.adaptive_com_trim_enabled = 1.0;
-
-  for (const double offset_rad : {0.004, -0.004, 0.008, -0.008}) {
-    SimulatorScenario scenario;
-    scenario.name = "larger_static_com_offset";
-    scenario.duration_s = 120.0;
-    scenario.physics_profile = PhysicsProfile::DirectActuator;
-    scenario.com_angle_offset_rad = offset_rad;
-    const auto result = run_simulator_scenario_with_loaded_pid(scenario);
-    ASSERT_FALSE(result.rows.empty());
-    bool saw_trim_learning = false;
-    double max_abs_position = 0.0;
-    for (const auto& row : result.rows) {
-      saw_trim_learning = saw_trim_learning || row.trim_learning_enabled > 0.5;
-      max_abs_position = std::max(max_abs_position, std::abs(row.plant_position));
-    }
-    std::cout << "static_com_offset offset_rad=" << offset_rad << " fell=" << result.fell
-              << " final_trim_deg=" << result.rows.back().com_trim_deg
-              << " max_pitch_deg=" << result.max_abs_pitch_deg
-              << " max_abs_position_m=" << max_abs_position
-              << " saw_trim_learning=" << saw_trim_learning << '\n';
-    EXPECT_FALSE(result.fell);
-    EXPECT_TRUE(saw_trim_learning);
-    EXPECT_LT(offset_rad * result.rows.back().com_trim_deg, 0.0);
-    EXPECT_LT(max_abs_position, 3.0);
-  }
-}
-
-TEST(SimulatorReferenceTest, EquilibriumAngleComEstimatorReplayCoversStaticAndChangedBias) {
-  ScopedStateFeedbackConfig restore;
-  ConfigPid::load(sim_pid_path());
-  ConfigPid::values.pitch_gain = 10000.0;
-  ConfigPid::values.pitch_rate_gain = 350.0;
-  ConfigPid::values.pitch_accel_gain = 0.0;
-  ConfigPid::values.velocity_control_cutoff_hz = 3.0;
-  ConfigPid::values.velocity_damping_per_s = 8.0;
-  ConfigPid::values.velocity_pitch_limit_deg = 4.0;
-  ConfigPid::values.velocity_I = 0.001;
-  ConfigPid::values.adaptive_com_trim_enabled = 1.0;
-
-  for (const double offset_rad : {0.002, -0.002, 0.004, -0.004, 0.008, -0.008,
-                                  0.020, -0.020}) {
-    SimulatorScenario scenario;
-    scenario.name = "equilibrium_angle_com_replay";
-    scenario.duration_s = 180.0;
-    scenario.physics_profile = PhysicsProfile::DirectActuator;
-    scenario.com_angle_offset_rad = offset_rad;
-    const auto result = run_simulator_scenario_with_loaded_pid(scenario);
-    ASSERT_FALSE(result.rows.empty());
-    const auto replay = replay_equilibrium_angle(result);
-    const auto trust = std::find_if(
-        result.rows.begin(), result.rows.end(),
-        [](const auto& row) { return row.trim_trusted > 0.5; });
-    const double expected_trim_deg = -offset_rad * 180.0 / M_PI;
-    const double final_trim_deg = result.rows.back().com_trim_deg;
-    std::cout << "equilibrium_com_static offset_rad=" << offset_rad
-              << " fell=" << result.fell << " trust_time_s="
-              << (trust == result.rows.end() ? std::numeric_limits<double>::infinity()
-                                               : trust->sim_time_s)
-              << " final_trim_deg=" << final_trim_deg
-              << " expected_trim_deg=" << expected_trim_deg
-              << " trim_error_deg=" << std::abs(final_trim_deg - expected_trim_deg)
-              << " q_eq_raw_deg=" << replay.raw_deg
-              << " q_eq_candidate_deg=" << replay.candidate_deg
-              << " q_eq_hat_deg=" << replay.estimate_deg
-              << " prototype_trim_deg=" << replay.prototype_trim_deg
-              << " max_q_eq_gap_deg=" << replay.max_candidate_estimate_gap_deg
-              << " quiet_time_s=" << replay.quiet_time_s
-              << " max_position_m=" << std::abs(result.rows.back().plant_position) << '\n';
-    EXPECT_FALSE(result.fell);
-    EXPECT_EQ(result.controller_fault_flags, 0U);
-    EXPECT_EQ(result.actuator_fault_count, 0U);
-    EXPECT_TRUE(std::any_of(result.rows.begin(), result.rows.end(), [](const auto& row) {
-      return row.trim_learning_enabled > 0.5;
-    }));
-    EXPECT_LT(offset_rad * final_trim_deg, 0.0);
-  }
-
-  SimulatorScenario changed;
-  changed.name = "equilibrium_angle_com_replay_changed_bias";
-  changed.duration_s = 180.0;
-  changed.physics_profile = PhysicsProfile::DirectActuator;
-  changed.com_angle_offset_rad = 0.004;
-  changed.disturbances.push_back(SimulatorDisturbance{
-      .kind = SimulatorDisturbanceKind::HoldBias,
-      .start_s = 100.0,
-      .duration_s = 60.0,
-      .com_bias_rad = 0.004,
-  });
-  const auto changed_result = run_simulator_scenario_with_loaded_pid(changed);
-  ASSERT_FALSE(changed_result.rows.empty());
-  const auto changed_replay = replay_equilibrium_angle(changed_result);
-  std::cout << "equilibrium_com_changed fell=" << changed_result.fell
-            << " trim_before_change="
-            << changed_result.rows[39999].com_trim_deg
-            << " final_trim_deg=" << changed_result.rows.back().com_trim_deg
-            << " q_eq_hat_deg=" << changed_replay.estimate_deg
-            << " prototype_trim_deg=" << changed_replay.prototype_trim_deg
-            << " max_position_m=" << std::abs(changed_result.rows.back().plant_position)
-            << '\n';
-  EXPECT_FALSE(changed_result.fell);
-}
-
 TEST(SimulatorReferenceTest, StateFeedbackControllerShapesAreComparedAcrossReferenceProfiles) {
   ScopedStateFeedbackConfig restore;
   ConfigPid::load(sim_pid_path());
   ConfigPid::values.velocity_damping_per_s = 0.0;
-  ConfigPid::values.velocity_I = 0.0;
 
   struct Candidate {
     const char* name;
@@ -3118,7 +2986,6 @@ TEST(SimulatorReferenceTest, AccelerationFeedbackSmallGainCheckIsExplicit) {
   ConfigPid::values.pitch_gain = 8000.0;
   ConfigPid::values.pitch_rate_gain = 500.0;
   ConfigPid::values.velocity_damping_per_s = 0.0;
-  ConfigPid::values.velocity_I = 0.0;
 
   for (const double accel_gain : {0.0, 2.0, 4.0, 8.0}) {
     ConfigPid::values.pitch_accel_gain = accel_gain;
@@ -3141,7 +3008,6 @@ TEST(SimulatorReferenceTest, VelocityControlBandwidthAndDampingMapIsReported) {
   ConfigPid::values.pitch_gain = 8000.0;
   ConfigPid::values.pitch_rate_gain = 500.0;
   ConfigPid::values.pitch_accel_gain = 0.0;
-  ConfigPid::values.velocity_I = 0.0;
 
   for (const double cutoff_hz : {2.0, 3.0, 4.0, 5.0}) {
     for (const double damping_per_s : {8.0, 10.0, 13.0, 16.0}) {
@@ -3199,72 +3065,10 @@ TEST(SimulatorReferenceTest, VelocityControlBandwidthAndDampingMapIsReported) {
   }
 }
 
-TEST(SimulatorReferenceTest, StateFeedbackComTrimAcquisitionFreezeAndMaintenanceAreReported) {
-  ScopedStateFeedbackConfig restore;
-  ConfigPid::load(sim_pid_path());
-  ConfigPid::values.pitch_gain = 8000.0;
-  ConfigPid::values.pitch_rate_gain = 500.0;
-  ConfigPid::values.pitch_accel_gain = 0.0;
-  ConfigPid::values.velocity_control_cutoff_hz = 3.0;
-  ConfigPid::values.velocity_damping_per_s = 13.0;
-  ConfigPid::values.velocity_pitch_limit_deg = 4.0;
-  ConfigPid::values.velocity_I = 0.001;
-
-  SimulatorScenario scenario;
-  scenario.name = "state_feedback_com_acquisition_motion_maintenance";
-  scenario.duration_s = 90.0;
-  scenario.physics_profile = PhysicsProfile::DirectActuator;
-  scenario.com_angle_offset_rad = 0.002;
-  scenario.joy_segments = {
-      SimulatorJoySegment{.start_s = 30.0,
-                          .duration_s = 4.0,
-                          .forward = 0.25,
-                          .forward_end = 0.25},
-  };
-  scenario.disturbances.push_back(SimulatorDisturbance{
-      .kind = SimulatorDisturbanceKind::Step,
-      .start_s = 40.0,
-      .duration_s = 0.10,
-      .force_n = 0.25,
-  });
-  const auto result = run_simulator_scenario_with_loaded_pid(scenario);
-  ASSERT_FALSE(result.rows.empty());
-
-  double max_trim_before_motion = 0.0;
-  double min_trim_during_motion = std::numeric_limits<double>::infinity();
-  double max_trim_during_motion = -std::numeric_limits<double>::infinity();
-  bool saw_acquired = false;
-  bool saw_motion_block = false;
-  bool saw_quiet_learning = false;
-  for (const auto& row : result.rows) {
-    if (row.sim_time_s < 30.0) max_trim_before_motion =
-        std::max(max_trim_before_motion, std::abs(row.com_trim_deg));
-    if (row.sim_time_s >= 30.0 && row.sim_time_s < 44.0) {
-      min_trim_during_motion = std::min(min_trim_during_motion, row.com_trim_deg);
-      max_trim_during_motion = std::max(max_trim_during_motion, row.com_trim_deg);
-      saw_motion_block = saw_motion_block || row.trim_learning_enabled < 0.5;
-    }
-    saw_acquired = saw_acquired ||
-                   (row.trim_learning_block_reason == ComTrimLearningBlockNone &&
-                    std::abs(row.com_trim_deg) > 0.01);
-    saw_quiet_learning = saw_quiet_learning ||
-                         (row.sim_time_s > 50.0 && row.trim_learning_enabled > 0.5);
-  }
-  const double motion_trim_span = max_trim_during_motion - min_trim_during_motion;
-  std::cout << "com_trim_state_feedback fell=" << result.fell
-            << " max_trim_before_motion_deg=" << max_trim_before_motion
-            << " motion_trim_span_deg=" << motion_trim_span
-            << " final_trim_deg=" << result.rows.back().com_trim_deg
-            << " saw_acquired=" << saw_acquired << " saw_motion_block=" << saw_motion_block
-            << " saw_quiet_learning=" << saw_quiet_learning
-            << " tail_pitch_rms_deg=" << result.tail_rms_pitch_deg << '\n';
-}
-
 TEST(SimulatorReferenceTest, LowerGainStateFeedbackCandidatesGetVelocityBandwidthCheck) {
   ScopedStateFeedbackConfig restore;
   ConfigPid::load(sim_pid_path());
   ConfigPid::values.pitch_accel_gain = 0.0;
-  ConfigPid::values.velocity_I = 0.0;
 
   struct Candidate {
     const char* name;
@@ -3306,7 +3110,6 @@ TEST(SimulatorReferenceTest, StateFeedbackRobustnessAndDiagnosticProfilesAreRepo
   ConfigPid::values.pitch_rate_gain = 500.0;
   ConfigPid::values.pitch_accel_gain = 0.0;
   ConfigPid::values.velocity_damping_per_s = 0.0;
-  ConfigPid::values.velocity_I = 0.0;
 
   struct Candidate {
     const char* name;
@@ -3356,14 +3159,14 @@ TEST(SimulatorReferenceTest, StateFeedbackRobustnessAndDiagnosticProfilesAreRepo
       for (const auto& variation : variations) {
         SimulatorScenario scenario = attitude_reference_scenario(profile, 2.0);
         scenario.name = variation.name;
-        scenario.total_mass_scale = variation.mass;
-        scenario.pitch_inertia_scale = variation.inertia;
-        scenario.first_mass_moment_scale = variation.moment;
-        scenario.imu_pitch_lag_s = variation.imu_lag_s;
-        scenario.physics_override = BalancerSimulator::physics_for_profile(profile);
-        scenario.physics_override->max_force_n *= variation.force;
-        scenario.physics_override->pitch_damping = variation.pitch_damping;
-        if (variation.motor_tau >= 0.0) scenario.physics_override->motor_tau_s = variation.motor_tau;
+        scenario.plant.mass_scale.total_mass = variation.mass;
+        scenario.plant.mass_scale.pitch_inertia = variation.inertia;
+        scenario.plant.mass_scale.first_mass_moment = variation.moment;
+        scenario.imu.transport_delay_s = variation.imu_lag_s;
+        scenario.plant.physics_override = BalancerSimulator::physics_for_profile(profile);
+        scenario.plant.physics_override->force.max_force_n *= variation.force;
+        scenario.plant.physics_override->body.pitch_damping = variation.pitch_damping;
+        if (variation.motor_tau >= 0.0) scenario.plant.physics_override->force.motor_tau_s = variation.motor_tau;
         const auto result = run_simulator_scenario_with_loaded_pid(scenario);
         std::cout << "robustness candidate=" << candidate.name
                   << " profile=" << BalancerSimulator::profile_name(profile)
@@ -3412,11 +3215,10 @@ TEST(SimulatorReferenceTest, StateFeedbackContributionTelemetryMatchesActiveConf
   ConfigPid::values.pitch_accel_gain = 0.0;
   ConfigPid::values.velocity_control_cutoff_hz = 3.0;
   ConfigPid::values.velocity_damping_per_s = 13.0;
-  ConfigPid::values.velocity_I = 0.001;
 
   SimulatorScenario scenario;
   scenario.duration_s = 0.25;
-  scenario.physics_profile = PhysicsProfile::DirectActuator;
+  scenario.plant.profile = PhysicsProfile::DirectActuator;
   const auto result = run_simulator_scenario_with_loaded_pid(scenario);
   ASSERT_FALSE(result.rows.empty());
   const auto& row = result.rows.back();
@@ -3448,17 +3250,16 @@ TEST(SimulatorReferenceTest, EndToEndStateScalingPreservesRadiansAtControllerBou
   ConfigPid::values.pitch_rate_gain = 350.0;
   ConfigPid::values.pitch_accel_gain = 0.0;
   ConfigPid::values.velocity_damping_per_s = 0.0;
-  ConfigPid::values.velocity_I = 0.0;
   ConfigPid::values.velocity_control_cutoff_hz = 3.0;
   ConfigPid::values.balance_max_sps = Config::nominal_balance_max_sps;
 
   SimulatorScenario scenario;
   scenario.name = "state_scaling_audit";
   scenario.duration_s = 0.05;
-  scenario.physics_profile = PhysicsProfile::DirectActuator;
-  scenario.initial_pitch_deg = 0.5;
-  scenario.initial_fused_pitch_deg = 0.5;
-  scenario.initial_pitch_rate_dps = 1.0;
+  scenario.plant.profile = PhysicsProfile::DirectActuator;
+  scenario.plant.initial.pitch_deg = 0.5;
+  scenario.imu.initial_fused_pitch_deg = 0.5;
+  scenario.plant.initial.pitch_rate_dps = 1.0;
   const auto result = run_simulator_scenario_with_loaded_pid(scenario);
   ASSERT_FALSE(result.rows.empty());
 
@@ -3490,7 +3291,6 @@ TEST(SimulatorReferenceTest, SelectedStateFeedbackCandidateLongHorizonAndDriveCh
   ConfigPid::values.pitch_accel_gain = 0.0;
   ConfigPid::values.velocity_control_cutoff_hz = 3.0;
   ConfigPid::values.velocity_damping_per_s = 16.0;
-  ConfigPid::values.velocity_I = 0.001;
 
   struct Candidate {
     const char* name;
@@ -3508,8 +3308,8 @@ TEST(SimulatorReferenceTest, SelectedStateFeedbackCandidateLongHorizonAndDriveCh
     SimulatorScenario neutral;
     neutral.name = candidate.name;
     neutral.duration_s = 180.0;
-    neutral.physics_profile = PhysicsProfile::DirectActuator;
-    neutral.com_angle_offset_rad = 0.002;
+    neutral.plant.profile = PhysicsProfile::DirectActuator;
+    neutral.plant.com_angle_offset_rad = 0.002;
     const auto neutral_result = run_simulator_scenario_with_loaded_pid(neutral);
     const auto neutral_metrics = measure_controller_scenario(neutral_result, 30.0);
     std::cout << "long_neutral candidate=" << candidate.name
@@ -3523,7 +3323,7 @@ TEST(SimulatorReferenceTest, SelectedStateFeedbackCandidateLongHorizonAndDriveCh
     SimulatorScenario drive = neutral;
     drive.name = std::string(candidate.name) + "_drive_stop_reverse";
     drive.duration_s = 30.0;
-    drive.joy_segments = {
+    drive.inputs.joy_segments = {
         SimulatorJoySegment{.start_s = 8.0,
                             .duration_s = 4.0,
                             .forward = 0.25,
@@ -3547,7 +3347,7 @@ TEST(SimulatorReferenceTest, SelectedStateFeedbackCandidateLongHorizonAndDriveCh
     SimulatorScenario push = neutral;
     push.name = std::string(candidate.name) + "_push";
     push.duration_s = 80.0;
-    push.disturbances.push_back(SimulatorDisturbance{
+    push.inputs.disturbances.push_back(SimulatorDisturbance{
         .kind = SimulatorDisturbanceKind::Step,
         .start_s = 35.0,
         .duration_s = 0.10,
@@ -3569,9 +3369,9 @@ TEST(SimulatorRunnerTest, NonlinearSmallAngleAccelerationMatchesLinearizedForceA
   constexpr double initial_pitch_rad = 0.05 * M_PI / 180.0;
   constexpr double external_force_n = 0.01;
   BalancerSimulator::Config config;
-  config.initial_pitch_deg = initial_pitch_rad * 180.0 / M_PI;
+  config.initial.pitch_deg = initial_pitch_rad * 180.0 / M_PI;
   config.com_angle_offset_rad = 0.0;
-  config.physics_profile = PhysicsProfile::Realistic;
+  config.profile = PhysicsProfile::Realistic;
   BalancerSimulator simulator(config);
   simulator.set_external_force_n(external_force_n);
 
@@ -3596,7 +3396,7 @@ TEST(SimulatorTransferTest, NominalReferenceMeetsGatesAndSecondaryIsDiagnostic) 
     SCOPED_TRACE(scenario.name);
     const auto result = run_simulator_scenario_with_loaded_pid(scenario);
     const auto acceptance = evaluate_transfer_scenario(result);
-    if (scenario.physics_profile == PhysicsProfile::DirectActuator) {
+    if (scenario.plant.profile == PhysicsProfile::DirectActuator) {
       // This transfer catalog predates the v12 velocity-reference semantics.
       // With the nominal feedback contract, the frozen DirectActuator v12
       // reference config remains upright here but does not satisfy the old
@@ -3649,7 +3449,7 @@ TEST(SimulatorTransferTest, DirectActuatorReferencePidWorksOnNominalPlant) {
   auto scenario = simulator_named_scenario("neutral_hold", PhysicsProfile::DirectActuator);
   ASSERT_TRUE(scenario.has_value());
   scenario->duration_s = 180.0;
-  scenario->com_angle_offset_rad = 0.001;
+  scenario->plant.com_angle_offset_rad = 0.001;
 
   const auto result = run_simulator_scenario_with_loaded_pid(*scenario);
   EXPECT_FALSE(result.fell);
@@ -3665,8 +3465,8 @@ TEST(SimulatorTransferTest, CheckedInDefaultPidKeepsAdaptiveTrimDisabledDuringSm
   ASSERT_TRUE(scenario.has_value());
   scenario->name = "default_com_acquisition_small_push";
   scenario->duration_s = 120.0;
-  scenario->com_angle_offset_rad = 0.001;
-  scenario->disturbances.push_back(SimulatorDisturbance{
+  scenario->plant.com_angle_offset_rad = 0.001;
+  scenario->inputs.disturbances.push_back(SimulatorDisturbance{
       .kind = SimulatorDisturbanceKind::Step,
       .start_s = 40.0,
       .duration_s = 0.10,
@@ -3696,7 +3496,6 @@ TEST(SimulatorReferenceTest, VelocityAuthorityGainAndLimitMatrixIsReported) {
   ConfigPid::values.pitch_rate_gain = 350.0;
   ConfigPid::values.pitch_accel_gain = 0.0;
   ConfigPid::values.velocity_control_cutoff_hz = 3.0;
-  ConfigPid::values.velocity_I = 0.0;
   ConfigPid::values.balance_max_sps = 12000.0;
 
   const auto report = [](const char* label, double damping, double limit_deg,
@@ -3706,8 +3505,8 @@ TEST(SimulatorReferenceTest, VelocityAuthorityGainAndLimitMatrixIsReported) {
     SimulatorScenario scenario;
     scenario.name = "velocity_authority_disturbance";
     scenario.duration_s = 12.0;
-    scenario.physics_profile = PhysicsProfile::DirectActuator;
-    scenario.disturbances.push_back(SimulatorDisturbance{
+    scenario.plant.profile = PhysicsProfile::DirectActuator;
+    scenario.inputs.disturbances.push_back(SimulatorDisturbance{
         .kind = SimulatorDisturbanceKind::Step,
         .start_s = 0.5,
         .duration_s = 1.0,
@@ -3790,104 +3589,6 @@ TEST(SimulatorReferenceTest, VelocityAuthorityGainAndLimitMatrixIsReported) {
                 << " final_velocity_mps=" << result.rows.back().plant_velocity << '\n';
     }
   }
-}
-
-TEST(SimulatorReferenceTest, InterruptedComTrimAcquisitionPausesAndResumes) {
-  ScopedStateFeedbackConfig restore;
-  ConfigPid::load(sim_pid_path());
-  ConfigPid::values.pitch_gain = kOneThirtySecondPitchGain;
-  ConfigPid::values.pitch_rate_gain = 350.0;
-  ConfigPid::values.pitch_accel_gain = 0.0;
-  ConfigPid::values.velocity_control_cutoff_hz = 3.0;
-  // Use a deliberately low motion-pitch limit here to force the canonical
-  // shared acceleration-authority branch; the selected default is evaluated
-  // separately at the ordinary-motion gain.
-  ConfigPid::values.velocity_damping_per_s = 16.0;
-  ConfigPid::values.velocity_pitch_limit_deg = 1.0;
-  ConfigPid::values.velocity_I = 0.001;
-  ConfigPid::values.adaptive_com_trim_enabled = 1.0;
-
-  SimulatorScenario scenario;
-  scenario.name = "interrupted_com_acquisition";
-  scenario.duration_s = 90.0;
-  scenario.physics_profile = PhysicsProfile::DirectActuator;
-  scenario.com_angle_offset_rad = 0.004;
-  scenario.joy_segments = {
-      SimulatorJoySegment{.start_s = 0.5, .duration_s = 2.0, .forward = 0.45},
-  };
-  scenario.disturbances.push_back(SimulatorDisturbance{
-      .kind = SimulatorDisturbanceKind::Step,
-      .start_s = 8.0,
-      .duration_s = 2.0,
-      .force_n = 1.0,
-  });
-  const auto result = run_simulator_scenario_with_loaded_pid(scenario);
-  ASSERT_FALSE(result.rows.empty());
-
-  double trim_before_motion = 0.0;
-  double trim_during_motion_min = std::numeric_limits<double>::infinity();
-  double trim_during_motion_max = -std::numeric_limits<double>::infinity();
-  bool saw_untrusted_motion_block = false;
-  bool saw_command_block = false;
-  bool saw_authority_block = false;
-  bool saw_trusted = false;
-  bool saw_learning_after_recovery = false;
-  for (const auto& row : result.rows) {
-    if (row.sim_time_s < 0.5) trim_before_motion = std::max(trim_before_motion,
-                                                              std::abs(row.com_trim_deg));
-    if (row.sim_time_s >= 0.5 && row.sim_time_s < 12.0) {
-      trim_during_motion_min = std::min(trim_during_motion_min, row.com_trim_deg);
-      trim_during_motion_max = std::max(trim_during_motion_max, row.com_trim_deg);
-      saw_untrusted_motion_block = saw_untrusted_motion_block ||
-                                   (row.trim_trusted < 0.5 && row.trim_learning_allowed < 0.5);
-      saw_command_block = saw_command_block ||
-                          row.trim_learning_block_reason ==
-                              static_cast<uint32_t>(ComTrimLearningBlockCommand);
-      saw_authority_block = saw_authority_block || row.outer_acceleration_limited > 0.5;
-    }
-    saw_trusted = saw_trusted || row.trim_trusted > 0.5;
-    saw_learning_after_recovery =
-        saw_learning_after_recovery || (row.sim_time_s > 30.0 &&
-                                        row.trim_learning_enabled > 0.5);
-  }
-  std::cout << "com_acquisition_interrupted fell=" << result.fell
-            << " trim_before_motion_deg=" << trim_before_motion
-            << " trim_motion_span_deg=" << trim_during_motion_max - trim_during_motion_min
-            << " final_trim_deg=" << result.rows.back().com_trim_deg
-            << " saw_untrusted_motion_block=" << saw_untrusted_motion_block
-            << " saw_command_block=" << saw_command_block
-            << " saw_authority_block=" << saw_authority_block
-            << " saw_trusted=" << saw_trusted
-            << " saw_learning_after_recovery=" << saw_learning_after_recovery << '\n';
-  EXPECT_FALSE(result.fell);
-  EXPECT_TRUE(saw_untrusted_motion_block);
-  EXPECT_TRUE(saw_command_block);
-  EXPECT_TRUE(saw_authority_block);
-  EXPECT_TRUE(saw_trusted);
-  EXPECT_TRUE(saw_learning_after_recovery);
-  EXPECT_LT(trim_during_motion_max - trim_during_motion_min, 0.25);
-}
-
-TEST(SimulatorReferenceTest, QuietRateMetricRejectsInstantaneousResidualCrossings) {
-  ScopedStateFeedbackConfig restore;
-  ConfigPid::load(sim_pid_path());
-  ConfigPid::values.velocity_damping_per_s = 0.0;
-  ConfigPid::values.velocity_pitch_limit_deg = 4.0;
-  ConfigPid::values.velocity_I = 0.001;
-
-  SimulatorScenario scenario;
-  scenario.name = "quiet_metric_30hz_residual";
-  scenario.duration_s = 8.0;
-  scenario.physics_profile = PhysicsProfile::DirectActuator;
-  scenario.gyro_pitch_disturbance_frequency_hz = 29.0;
-  scenario.gyro_pitch_disturbance_amplitude_rad_s = 10.0 * M_PI / 180.0;
-  const auto result = run_simulator_scenario_with_loaded_pid(scenario);
-  ASSERT_FALSE(result.rows.empty());
-  const auto& last = result.rows.back();
-  std::cout << "quiet_metric residual_hz=29 rate_rms_dps="
-            << last.trim_quiet_rate_rms_dps << " trusted=" << last.trim_trusted
-            << " learning_allowed=" << last.trim_learning_allowed << '\n';
-  EXPECT_LT(last.trim_quiet_rate_rms_dps, 10.0);
 }
 
 }  // namespace

@@ -72,8 +72,8 @@ struct DOC_DESC(
     "telemetry "
     "server for logging and live visibility. "
     "Actuator saturation bit 0 is left slew limiting and bit 1 is right slew limiting. "
-    "trim_learning_block_reason is zero when COM-trim learning is enabled; otherwise it uses "
-    "the ComTrimLearningBlockReason enum.")
+    "Retired COM learning diagnostics are zero. ComTrimLearningBlockReason describes "
+    "trim_learning_block_reason in archived captures.")
     SystemTelemetryPayload {
   uint32_t run_id;
   uint32_t controller_fault_flags;

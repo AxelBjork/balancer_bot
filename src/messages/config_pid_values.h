@@ -15,8 +15,7 @@ struct DOC_DESC("The shared numeric controller configuration block carried by ov
   // Motion pitch authority and fixed physical COM trim [deg].
   double outer_pitch_limit_deg;
   double fixed_com_trim_deg;
-  // The legacy COM learner remains available for controlled experiments but is
-  // disabled in the approved v12 configuration.
+  // Retained for v12 compatibility. Enable must be zero. Gain and limit are inert.
   double adaptive_com_trim_enabled;
   double adaptive_com_trim_gain_deg_per_mps_s;
   double adaptive_com_trim_limit_deg;

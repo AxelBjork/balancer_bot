@@ -12,6 +12,7 @@
 #include "services/main/config.h"
 #include "simulator/simulator_runner.h"
 #include "simulator/tuner_support.h"
+#include "simulator/simulator_timeline.h"
 
 namespace {
 
@@ -32,59 +33,6 @@ std::string file_component(std::string value) {
     }
   }
   return value;
-}
-
-void write_timeline(const std::filesystem::path& path,
-                    const std::vector<SimulatorTimelineRow>& rows) {
-  std::ofstream output(path);
-  output << "time_s,user_velocity_mps,reference_velocity_mps,"
-            "velocity_feedback_reference_mps,reference_acceleration_mps2,reference_jerk_mps3,"
-            "plant_position_m,plant_velocity_mps,velocity_feedback_estimate_mps,velocity_error_mps,"
-            "velocity_feedback_acceleration_mps2,velocity_p_acceleration_mps2,"
-            "velocity_i_acceleration_mps2,acceleration_raw_mps2,acceleration_cmd_mps2,"
-            "drive_pitch_target_deg,drive_feedforward_sps,balance_correction_sps,"
-            "common_unclamped_sps,pitch_feedback_sps,pitch_rate_feedback_sps,"
-            "pitch_accel_feedback_sps,final_pitch_target_deg,pitch_error_deg,"
-            "plant_pitch_deg,plant_pitch_rate_dps,pitch_rate_dps,"
-            "filtered_pitch_rate_dps,u_sps,"
-            "balance_unclamped_sps,left_sps,left_slewed_sps,right_slewed_sps,"
-            "command_saturated,actuator_saturation_flags,controller_fault_flags,"
-            "outer_acceleration_limited,outer_pitch_target_limited,"
-            "stepper_actual_wheel_velocity_mps,stepper_chassis_velocity_mps,"
-            "stepper_electrical_phase_error_left_rad,stepper_electrical_phase_error_right_rad,"
-            "stepper_voltage_saturated_left,stepper_voltage_saturated_right,"
-            "stepper_traction_utilization,stepper_traction_saturated,"
-            "stepper_accumulated_slip_distance_m\n";
-  output << std::setprecision(12);
-  for (const auto& row : rows) {
-    output << row.sim_time_s << ',' << row.user_velocity_mps << ','
-           << row.reference_velocity_mps << ',' << row.velocity_feedback_reference_mps << ','
-           << row.reference_acceleration_mps2 << ',' << row.reference_jerk_mps3 << ','
-           << row.plant_position << ',' << row.plant_velocity << ','
-           << row.velocity_feedback_estimate_mps << ','
-           << row.velocity_error_mps << ',' << row.velocity_feedback_acceleration_mps2 << ','
-           << row.velocity_p_acceleration_mps2 << ',' << row.velocity_i_acceleration_mps2 << ','
-           << row.acceleration_raw_mps2 << ',' << row.acceleration_cmd_mps2 << ','
-           << row.drive_pitch_target_deg << ',' << row.drive_feedforward_sps << ','
-           << row.balance_correction_sps << ',' << row.common_unclamped_sps << ','
-           << row.pitch_feedback_sps << ',' << row.pitch_rate_feedback_sps << ','
-           << row.pitch_accel_feedback_sps << ',' << row.final_pitch_target_deg << ','
-           << row.pitch_error_deg << ','
-           << row.plant_pitch_deg << ','
-           << row.plant_pitch_rate_dps << ',' << row.pitch_rate_dps << ','
-           << row.filtered_pitch_rate_dps << ',' << row.u_sps << ','
-           << row.balance_unclamped_sps << ',' << row.left_sps << ',' << row.left_slewed_sps
-           << ',' << row.right_slewed_sps << ',' << row.command_saturated << ','
-           << row.actuator_saturation_flags << ',' << row.controller_fault_flags << ','
-           << row.outer_acceleration_limited << ',' << row.outer_pitch_target_limited << ','
-           << row.stepper_actual_wheel_velocity_mps << ',' << row.stepper_chassis_velocity_mps
-           << ',' << row.stepper_electrical_phase_error_left_rad << ','
-           << row.stepper_electrical_phase_error_right_rad << ','
-           << row.stepper_voltage_saturated_left << ',' << row.stepper_voltage_saturated_right
-           << ',' << row.stepper_traction_utilization << ','
-           << row.stepper_traction_saturated << ','
-           << row.stepper_accumulated_slip_distance_m << '\n';
-  }
 }
 
 void write_variant_metrics(std::ofstream& output, const Variant& variant,
@@ -169,13 +117,13 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories(variant_dir);
     for (const auto& source_scenario : scenarios) {
       auto scenario = source_scenario;
-      scenario.simulation_endpoint_continuity_enabled =
+      scenario.control.endpoint_continuity_enabled =
           variant.endpoint_continuity_enabled;
-      scenario.simulation_matched_reference_filter_enabled =
+      scenario.control.matched_reference_filter_enabled =
           variant.matched_reference_filter_enabled;
-      scenario.simulation_drive_feedforward_enabled = variant.drive_feedforward_enabled;
+      scenario.control.drive_feedforward_enabled = variant.drive_feedforward_enabled;
       const auto result = run_simulator_scenario_with_loaded_pid(scenario);
-      write_timeline(variant_dir / (file_component(scenario.name) + ".csv"), result.rows);
+      write_simulator_timeline(variant_dir / (file_component(scenario.name) + ".csv"), result.rows);
       write_variant_metrics(summary, variant, scenario, result);
     }
   }

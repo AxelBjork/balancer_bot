@@ -360,6 +360,10 @@ def test_pid_session_exposes_numeric_fields_and_applies_complete_snapshot():
     assert "values" not in state.snapshot(0.0)[1]["pid_status"]
     assert "values" not in snapshot["last_status"]
 
+    with pytest.raises(ValueError, match="adaptive_com_trim_enabled must be 0"):
+        controller.update(dict(values, adaptive_com_trim_enabled=1.0))
+    assert controller.snapshot()["values"] == values
+
     invalid = dict(values)
     invalid["balance_max_sps"] = 64001.0
     with pytest.raises(ValueError, match="64000"):

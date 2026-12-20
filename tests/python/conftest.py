@@ -102,7 +102,7 @@ def _matrix_category(test_name: str) -> str:
         ("simple_behavioral", "quiet_balance_and_disturbance"),
         ("hardware_inspired", "hardware_stress"),
         ("full_forward", "drive_stop"),
-        ("com_acquisition", "com_acquisition_and_maintenance"),
+        ("com_offset", "com_offset"),
         ("velocity_recovery", "velocity_recovery"),
         ("sustained_external_force", "velocity_recovery"),
         ("initial_velocity", "velocity_recovery"),
@@ -140,8 +140,9 @@ def _matrix_artifact_prefixes(test_name: str, scenario_name: str) -> tuple[str, 
         "test_outer_transient_authority_saturation_recovers_without_trim_growth": ("outer_live_sustained_authority",),
         "test_outer_gain_authority_region_is_broad_and_symmetric": ("outer_live_region_",),
         "test_outer_drive_stop_and_reversal_stress_is_symmetric": ("outer_live_reversal_",),
-        "test_outer_com_acquisition_is_symmetric_over_useful_bias_range": (
-            "outer_live_com_4_",
+        "test_outer_small_com_offset_is_bounded_without_trim": ("outer_live_com_4_",),
+        "test_outer_clean_com_offset_remains_bounded_without_adaptive_trim": (
+            "outer_live_clean_com_offset_",
         ),
         "test_outer_reduced_translation_authority_degrades_without_trim_runaway": ("outer_live_authority_",),
         "test_outer_noise_and_correlated_mass_uncertainty_remain_bounded": ("outer_live_mass_", "outer_live_noise_long"),
@@ -163,7 +164,7 @@ def _matrix_xfail_group(row: dict) -> str:
         return "long_horizon_instability"
     if category == "uncertainty" or "noise" in reason:
         return "uncertainty_and_noise"
-    if category == "com_acquisition_and_maintenance" or (
+    if category == "com_offset" or (
         category == "startup_recovery" and "com " in reason
     ):
         return "com_behavior"
@@ -187,6 +188,7 @@ def _matrix_xfail_group(row: dict) -> str:
 
 def _matrix_write_artifacts() -> None:
     root = _BUILD_DIR / "sim"
+    root.mkdir(parents=True, exist_ok=True)
     artifacts = []
     for metadata_path in sorted(root.rglob("metadata.json")):
         output_dir = metadata_path.parent

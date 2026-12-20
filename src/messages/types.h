@@ -53,8 +53,8 @@ enum ActuatorSaturationFlag : uint32_t {
   ActuatorSaturationRightSlew = 1u << 1,
 };
 
-// Why COM-trim learning is currently disabled.  A value of None means that
-// learning is enabled for the current controller cycle.
+// Legacy COM learning diagnostics for archived telemetry. New samples
+// leave the learning flags and reason at zero.
 enum ComTrimLearningBlockReason : uint8_t {
   ComTrimLearningBlockNone = 0,
   ComTrimLearningBlockCommand = 1,
@@ -147,7 +147,7 @@ struct Telemetry {
   uint32_t controller_fault_flags{};
   uint32_t controller_saturation_flags{};
   bool trim_learning_enabled{};
-  uint8_t trim_learning_block_reason{ComTrimLearningBlockFault};
+  uint8_t trim_learning_block_reason{};
   // Explicit attitude/contribution diagnostics for the production
   // pitch/rate/acceleration state-feedback controller.
   double pitch_feedback_sps{};

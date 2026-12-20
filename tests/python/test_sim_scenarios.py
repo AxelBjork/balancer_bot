@@ -962,43 +962,6 @@ def _outer_pid_variant(
     return str(output)
 
 
-def _adaptive_com_pid_variant(
-    sim_artifact_settings: dict, model: SimulatorModel
-) -> str:
-    """Make an explicit opt-in profile for the legacy adaptive COM learner.
-
-    The production/default v12 profiles keep this learner disabled.  The
-    older COM acquisition and maintenance tests still provide useful coverage
-    of that optional state machine, so they must opt in rather than silently
-    changing the default controller semantics.
-    """
-    source = Path(model.pid_config_path)
-    output = (
-        Path(sim_artifact_settings["temp_root"])
-        / model.key
-        / "outer_pid_adaptive_com.pid.conf"
-    )
-    output.parent.mkdir(parents=True, exist_ok=True)
-    text = source.read_text(encoding="utf-8")
-    text = re.sub(
-        r"(?m)^\s*adaptive_com_trim_enabled\s*=.*$",
-        "adaptive_com_trim_enabled = 1",
-        text,
-    )
-    text = re.sub(
-        r"(?m)^\s*adaptive_com_trim_gain_deg_per_mps_s\s*=.*$",
-        "adaptive_com_trim_gain_deg_per_mps_s = 4",
-        text,
-    )
-    text = re.sub(
-        r"(?m)^\s*adaptive_com_trim_limit_deg\s*=.*$",
-        "adaptive_com_trim_limit_deg = 4",
-        text,
-    )
-    output.write_text(text, encoding="utf-8")
-    return str(output)
-
-
 def _outer_assert_bounded(
     summary: dict,
     metadata: dict,
@@ -1077,7 +1040,6 @@ def _outer_window_metrics(frame, start_s: float, end_s: float) -> dict[str, floa
             "command_peak_sps": nan,
             "trim_min_deg": nan,
             "trim_max_deg": nan,
-            "trim_learning_duty": nan,
             "authority_duty": nan,
             "force_saturation_duty": nan,
         }
@@ -1101,59 +1063,8 @@ def _outer_window_metrics(frame, start_s: float, end_s: float) -> dict[str, floa
         "command_peak_sps": float(window["u_sps"].abs().max()),
         "trim_min_deg": float(window["com_trim_deg"].min()),
         "trim_max_deg": float(window["com_trim_deg"].max()),
-        "trim_learning_duty": float(window["trim_learning_enabled"].mean()),
         "authority_duty": float(window["outer_acceleration_limited"].mean()),
         "force_saturation_duty": float(window["force_saturated"].mean()),
-    }
-
-
-def _outer_trust_time(frame) -> float | None:
-    trusted = frame[frame["trim_trusted"] > 0.5]
-    return None if trusted.empty else float(trusted["t_sec"].iloc[0])
-
-
-def _outer_equilibrium_convergence(frame, end_s: float, window_s: float = 1.0) -> dict[str, float]:
-    """Reconstruct the slow trim witness from controller-facing telemetry."""
-    time = frame["t_sec"].to_numpy(dtype=float)
-    candidate = (
-        frame["pitch_deg"].to_numpy(dtype=float)
-        - frame["drive_pitch_target_deg"].to_numpy(dtype=float)
-        - frame["fixed_com_trim_deg"].to_numpy(dtype=float)
-    )
-    filtered_candidate = []
-    candidate_value = float(candidate[0])
-    previous_time = float(time[0])
-    for current_time, current_candidate in zip(time, candidate):
-        current_time = float(current_time)
-        alpha = 1.0 - math.exp(-2.0 * math.pi * 0.5 * (current_time - previous_time))
-        candidate_value += alpha * (float(current_candidate) - candidate_value)
-        filtered_candidate.append(candidate_value)
-        previous_time = current_time
-
-    estimate = []
-    estimate_value = float(filtered_candidate[0])
-    previous_time = float(time[0])
-    for current_time, current_candidate in zip(time, filtered_candidate):
-        current_time = float(current_time)
-        if estimate:
-            alpha = 1.0 - math.exp(-2.0 * math.pi * 0.25 * (current_time - previous_time))
-            estimate_value += alpha * (float(current_candidate) - estimate_value)
-        estimate.append(estimate_value)
-        previous_time = current_time
-
-    window = frame[(frame["t_sec"] >= end_s - window_s) & (frame["t_sec"] <= end_s)]
-    assert len(window) >= 2
-    indices = window.index.to_numpy()
-    estimate_window = [estimate[int(index)] for index in indices]
-    candidate_window = [filtered_candidate[int(index)] for index in indices]
-    span_s = float(window["t_sec"].iloc[-1] - window["t_sec"].iloc[0])
-    return {
-        "estimate_rate_deg_per_s": abs(estimate_window[-1] - estimate_window[0]) / span_s,
-        "estimate_span_deg": max(estimate_window) - min(estimate_window),
-        "candidate_estimate_gap_deg": max(
-            abs(value - estimate_value)
-            for value, estimate_value in zip(candidate_window, estimate_window)
-        ),
     }
 
 
@@ -1173,7 +1084,7 @@ def _outer_report_category(name: str) -> str:
         ("authority", "authority_and_reduced_translation"),
         ("estimator", "velocity_estimator_error"),
         ("region", "gain_authority_region"),
-        ("com", "com_acquisition_and_maintenance"),
+        ("com", "com_offset"),
         ("reversal", "drive_and_reversal"),
         ("long", "long_horizon"),
         ("mass", "mass_inertia_uncertainty"),
@@ -1201,7 +1112,6 @@ def _outer_report_row(output_dir: Path) -> dict:
         (frame["outer_acceleration_limited"] > 0.5).sum() * max(0.0, sample_dt)
     )
     slow_band = band_rms_equivalent(frame, "plant_velocity_mps", 0.1, 0.3)
-    trust_time_s = _outer_trust_time(frame)
     late_slope = _outer_late_slope(frame, "com_trim_deg", late_start)
     event_end_s = None
     if abs(float(metadata.get("initial_velocity_mps", 0.0))) > 1e-9:
@@ -1296,7 +1206,6 @@ def _outer_report_row(output_dir: Path) -> dict:
         "trim_max_deg": float(frame["com_trim_deg"].max()),
         "final_trim_deg": float(frame["com_trim_deg"].iloc[-1]),
         "trim_trusted": bool(frame["trim_trusted"].iloc[-1] > 0.5),
-        "trim_trust_time_s": trust_time_s,
         "late_trim_slope_deg_per_s": late_slope,
         "early_velocity_rms_sps": early["velocity_rms_sps"],
         "middle_velocity_rms_sps": middle["velocity_rms_sps"],
@@ -2483,136 +2392,75 @@ def test_outer_drive_stop_and_reversal_stress_is_symmetric(
 @pytest.mark.parametrize(
     "model", [pytest.param(STEPPER_PHASE_ELECTRICAL_MODEL, id="stepper_phase_electrical")]
 )
-def test_outer_com_acquisition_is_symmetric_over_useful_bias_range(
+def test_outer_small_com_offset_is_bounded_without_trim(
     simulator_udp, sim_artifact_settings, model: SimulatorModel
 ):
-    """Exercise one representative electrical COM acquisition integration path.
+    """Check drift on the root PID profile with a small physical imbalance."""
+    diagnostics = ScenarioDiagnostics("outer_small_com_offset", model.label)
+    positions = []
 
-    The production root configuration keeps adaptive COM disabled.  This
-    integration witness opts into the existing COM test profile only so the
-    learner's end-to-end contract remains visible alongside the focused C++
-    state-machine tests.
-    """
-    final_trims = {}
-    aggregate_failures: list[str] = []
-    diagnostics = ScenarioDiagnostics("outer_com_acquisition", model.label)
-    # The optional learner is exercised over the bounded, convergent region;
-    # larger static biases remain a separate controller/authority experiment.
-    for index, offset_rad in enumerate((0.004,)):
-        signed_trims = []
-        for sign in (1.0, -1.0):
-            output_dir = _artifact_dir(
-                sim_artifact_settings,
-                f"{model.key}/outer_live_com_{int(offset_rad * 1000)}_{'plus' if sign > 0 else 'minus'}",
-            )
-            subrun_id = f"offset_{offset_rad:g}_{'plus' if sign > 0 else 'minus'}"
+    def checks_factory(summary, metadata, done, frame):
+        positions.append(float(frame["plant_position_m"].iloc[-1]))
+        late = frame[frame["t_sec"] >= 55.0]
+        return [
+            (
+                "bounded_balance",
+                lambda: _outer_assert_bounded(
+                    summary, metadata, done, frame, model=model, max_pitch_deg=5.0
+                ),
+            ),
+            (
+                "zero_trim",
+                lambda: assert_true(
+                    frame["com_trim_deg"].abs().max() == 0.0,
+                    "small offset test requires zero COM trim",
+                ),
+            ),
+            (
+                "position_bound",
+                lambda: assert_true(
+                    summary["max_abs_position_m"] <= 0.15,
+                    "travel exceeds 0.15 m over 60 s",
+                ),
+            ),
+            (
+                "late_velocity",
+                lambda: assert_true(
+                    summary["tail_mean_abs_velocity_mps"] <= 0.01,
+                    "late mean absolute velocity exceeds 0.01 m/s",
+                ),
+            ),
+            (
+                "late_drift",
+                lambda: assert_true(
+                    abs(late["plant_velocity_mps"].mean()) <= 0.002,
+                    "mean drift exceeds 2 mm/s over the last 5 s",
+                ),
+            ),
+        ]
 
-            def checks_factory(summary, metadata, done, frame, offset_rad=offset_rad, sign=sign):
-                trust_time_s = _outer_trust_time(frame)
-                equilibrium = (
-                    _outer_equilibrium_convergence(frame, trust_time_s)
-                    if trust_time_s is not None
-                    else None
-                )
-                expected_trim_deg = -sign * offset_rad * 180.0 / math.pi
-                final_trim_deg = float(frame["com_trim_deg"].iloc[-1])
-                signed_trims.append(final_trim_deg)
-                return [
-                    (
-                        "bounded_balance",
-                        lambda: _outer_assert_bounded(
-                            summary, metadata, done, frame, model=model, max_pitch_deg=5.0
-                        ),
-                    ),
-                    (
-                        "com_trust_time",
-                        lambda: assert_true(
-                            trust_time_s is not None and trust_time_s <= 45.0,
-                            f"COM trust time {trust_time_s!r} exceeds 45 s",
-                        ),
-                    ),
-                    (
-                        "equilibrium_rate",
-                        lambda: assert_true(
-                            equilibrium is not None
-                            and equilibrium["estimate_rate_deg_per_s"] <= 0.05,
-                            "COM equilibrium estimate rate is not bounded",
-                        ),
-                    ),
-                    (
-                        "equilibrium_span",
-                        lambda: assert_true(
-                            equilibrium is not None and equilibrium["estimate_span_deg"] <= 0.15,
-                            "COM equilibrium estimate span is too large",
-                        ),
-                    ),
-                    (
-                        "equilibrium_gap",
-                        lambda: assert_true(
-                            equilibrium is not None
-                            and equilibrium["candidate_estimate_gap_deg"] <= 0.08,
-                            "COM candidate and estimate do not converge",
-                        ),
-                    ),
-                    (
-                        "trim_trusted",
-                        lambda: assert_true(
-                            bool(frame["trim_trusted"].iloc[-1]),
-                            "COM trim is not trusted at the end of acquisition",
-                        ),
-                    ),
-                    (
-                        "trim_value",
-                        lambda: assert_true(
-                            abs(final_trim_deg - expected_trim_deg) <= 0.08,
-                            f"final COM trim {final_trim_deg:.3f} differs from {expected_trim_deg:.3f}",
-                        ),
-                    ),
-                    (
-                        "position_bound",
-                        lambda: assert_true(
-                                summary["max_abs_position_m"] <= 0.15,
-                                "COM acquisition position exceeds 0.15 m",
-                        ),
-                    ),
-                    (
-                        "late_velocity",
-                        lambda: assert_true(
-                            summary["tail_mean_abs_velocity_mps"] <= 0.01,
-                            "COM acquisition residual velocity is not bounded",
-                        ),
-                    ),
-                ]
-
-            _run_outer_subrun(
-                diagnostics,
-                simulator_udp,
-                model,
-                output_dir,
-                subrun_id,
+    for index, sign in enumerate((1.0, -1.0)):
+        direction = "plus" if sign > 0 else "minus"
+        _run_outer_subrun(
+            diagnostics,
+            simulator_udp,
+            model,
+            _model_artifact_dir(sim_artifact_settings, model, f"outer_live_com_4_{direction}"),
+            direction,
             {
-                "run_id": 4200 + index * 10 + (1 if sign > 0 else 2),
-                "pid_config_path": _adaptive_com_pid_variant(sim_artifact_settings, model),
+                "run_id": 4201 + index,
                 "physics_override": _outer_physics_override(model),
                 "duration_s": 60.0,
                 "telemetry_stride": 40,
-                "com_angle_offset_rad": sign * offset_rad,
+                "com_angle_offset_rad": sign * 0.004,
             },
-                checks_factory,
-                scenario_id="outer_com_acquisition",
-                scenario_category="com_acquisition_and_maintenance",
-                scenario_intent="acquire signed physical COM bias and settle without motion runaway",
-            )
-        final_trims[offset_rad] = signed_trims
-        if len(signed_trims) == 2:
-            if abs(signed_trims[0] + signed_trims[1]) > 0.02:
-                aggregate_failures.append(f"COM trim asymmetry at offset {offset_rad:g} rad")
-        else:
-            aggregate_failures.append(
-                f"COM offset {offset_rad:g} has {len(signed_trims)} signed trim observations"
-            )
-    for message in aggregate_failures:
-        diagnostics.record_failure("aggregate_trim_symmetry", message)
+            checks_factory,
+            scenario_id="outer_small_com_offset",
+            scenario_category="com_offset",
+            scenario_intent="bound drift from a small signed physical COM offset without trim",
+        )
+    if len(positions) == 2 and abs(sum(positions)) > 0.005:
+        diagnostics.record_failure("position_symmetry", f"asymmetric final positions {positions} m")
     _finish_composite(diagnostics)
 
 
@@ -2709,13 +2557,7 @@ def test_outer_reduced_translation_authority_degrades_without_trim_runaway(
 def test_outer_clean_com_offset_remains_bounded_without_adaptive_trim(
     simulator_udp, sim_artifact_settings, model: SimulatorModel
 ):
-    """Keep one small signed COM-offset witness on the nominal root config.
-
-    Adaptive COM acquisition has its own focused integration test.  This test
-    intentionally exercises the production configuration with adaptive trim
-    disabled, so a static offset is a simple boundedness/telemetry contract
-    rather than another noisy mass/estimator permutation.
-    """
+    """Track the larger offset where the root profile still creeps."""
     diagnostics = ScenarioDiagnostics("outer_clean_com_offset", model.label)
     for index, sign in enumerate((1.0, -1.0)):
         direction = "plus" if sign > 0.0 else "minus"
@@ -2794,8 +2636,8 @@ def test_outer_clean_com_offset_remains_bounded_without_adaptive_trim(
             },
             checks_factory,
             scenario_id="outer_clean_com_offset",
-            scenario_category="com_acquisition_and_maintenance",
-            scenario_intent="remain bounded under a small signed COM offset with adaptive trim disabled",
+            scenario_category="com_offset",
+            scenario_intent="remain bounded under a larger signed COM offset without trim",
         )
     _finish_composite(diagnostics)
 
@@ -2815,9 +2657,6 @@ def test_outer_ten_minute_event_run_has_no_growing_late_envelope(
         physics_override=_outer_physics_override(model),
         duration_s=600.0,
         telemetry_stride=80,
-        # Keep the long-horizon qualification run on the nominal fixed-trim
-        # surface. Adaptive COM acquisition and maintenance are explicit SKIP
-        # scenarios while COM is deferred.
         com_angle_offset_rad=0.0,
         joy_segments=[
             {"start_s": 2.0, "duration_s": 12.0, "forward": 0.35},

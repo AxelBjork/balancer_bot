@@ -51,20 +51,17 @@ SimulatorScenario decode_scenario(const fuzz::FuzzSimulatorScenarioV1& wire) {
                                    ? transfer_scenarios[wire.transfer_scenario_index]
                                    : SimulatorScenario{};
   scenario.name = uses_transfer_catalog ? "fuzz_transfer_" + scenario.name : "fuzz_custom";
-  if (!uses_transfer_catalog) scenario.physics_profile = map_profile(wire.physics_profile);
+  if (!uses_transfer_catalog) scenario.plant.profile = map_profile(wire.physics_profile);
   scenario.duration_s = clamp_finite(wire.duration_s, 0.01f, 2.0f, 0.25f);
-  scenario.initial_pitch_deg = clamp_finite(wire.initial_pitch_deg, -70.0f, 70.0f, 0.0f);
-  scenario.com_angle_offset_rad = clamp_finite(wire.com_angle_offset_rad, -0.05f, 0.05f, 0.0f);
-  if (!scenario.physics_override.has_value()) {
-    scenario.physics_override = BalancerSimulator::physics_for_profile(scenario.physics_profile);
-  }
-  scenario.physics_override->traction_coefficient *=
+  scenario.plant.initial.pitch_deg = clamp_finite(wire.initial_pitch_deg, -70.0f, 70.0f, 0.0f);
+  scenario.plant.com_angle_offset_rad = clamp_finite(wire.com_angle_offset_rad, -0.05f, 0.05f, 0.0f);
+  scenario.plant.edit_physics().contact.traction_coefficient *=
       static_cast<double>(clamp_finite(wire.traction_coefficient, 0.0f, 2.0f, 1.0f));
-  scenario.imu_pitch_lag_s = clamp_finite(wire.imu_pitch_lag_s, 0.0f, 0.05f, 0.0f);
+  scenario.imu.transport_delay_s = clamp_finite(wire.imu_pitch_lag_s, 0.0f, 0.05f, 0.0f);
 
   const std::size_t disturbance_count =
       std::min<std::size_t>(wire.disturbance_count, fuzz::kMaxFuzzDisturbances);
-  scenario.disturbances.reserve(disturbance_count);
+  scenario.inputs.disturbances.reserve(disturbance_count);
   for (std::size_t idx = 0; idx < disturbance_count; ++idx) {
     const auto& disturbance = wire.disturbances[idx];
     SimulatorDisturbance sanitized{};
@@ -79,7 +76,7 @@ SimulatorScenario decode_scenario(const fuzz::FuzzSimulatorScenarioV1& wire) {
         clamp_finite(disturbance.force_n_end, -5.0f, 5.0f, static_cast<float>(sanitized.force_n));
     sanitized.com_bias_rad_end = clamp_finite(disturbance.com_bias_rad_end, -0.05f, 0.05f,
                                               static_cast<float>(sanitized.com_bias_rad));
-    scenario.disturbances.push_back(sanitized);
+    scenario.inputs.disturbances.push_back(sanitized);
   }
 
   return scenario;

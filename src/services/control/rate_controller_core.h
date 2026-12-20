@@ -45,6 +45,8 @@ class RateControllerCore {
   // Simulator-only recovery-fixture gate. Production control is always
   // enabled through its normal startup path.
   void setSimulationControllerEnabled(bool enabled);
+  // Host experiments only. Hardware retains the direct brace catch.
+  void enableMomentumRecoveryForSimulation();
   void setMotorFeedback(int64_t left_actual_steps, int64_t right_actual_steps,
                         bool actuator_fault);
   void setTelemetrySink(std::function<void(const Telemetry&)> cb);

@@ -107,7 +107,7 @@ respective profile and testing documents.
 - $a_{raw}$, $a_{cmd}$: shared acceleration request before and after motion
   authority limiting
 - $\theta_{ref}$: requested pitch angle; $\theta_{COM}$: fixed physical COM
-  trim, with optional adaptive learning
+  trim
 - $\theta_f$, $\dot{\theta}_f$, $\ddot{\theta}_f$: filtered pitch, rate, and
   acceleration signals used by the attitude controller
 - $K_{pitch}$, $K_{rate}$, $K_{accel}$: independent state-feedback gains;
@@ -233,11 +233,12 @@ $$
  +\frac{N_{steps}}{2\pi}\mathrm{wrap}(\Delta\theta).
 $$
 
-The corrected axle velocity passes through the compiled measurement filter
-and then through a separate, configurable velocity-feedback pole. The
-measurement filter describes signal conditioning; the slower pole is an
-outer-loop bandwidth choice and must not be described as the physical
-observer's bandwidth.
+The corrected axle velocity and planned velocity share the same filter coefficients
+with separate histories. The first pole conditions the measurement. The configurable
+second pole sets feedback bandwidth and is bypassed when the cutoffs coincide.
+A counter discontinuity clears both filter histories and the integral while the
+planner continues. A PID reload resets the planner, filtered reference and PI
+state while retaining the measured velocity.
 
 After startup, counter discontinuity, invalid timing, or another observer
 reset, the observer is cleared and marked invalid. Feedback remains zero until
@@ -268,10 +269,18 @@ v_ref_new = jerk_limited_step(v_ref, a_ref, active_target, limit, jerk, dt)
 a_ref = acceleration_at(v_ref_new)
 ```
 
-The planner never overshoots its active target. When jerk is configured, it
-starts the terminal deceleration early enough that `v_ref` and `a_ref=0`
-arrive together; it does not publish a nonzero acceleration while holding a
-constant target. For the velocity-feedback error, the planner reference is
+At a fixed cadence the planner ramps acceleration back to zero as it reaches a
+held target. It integrates successive acceleration samples with the trapezoid
+rule. In the direction of the target, let `h = max_jerk * dt`, let `a` be the
+current signed acceleration and let `b` be the proposed next acceleration.
+The speed change needed to bring that acceleration to zero is
+`dt * (a/2 + b + max(b-h,0) + max(b-2h,0) + ...)`. The planner inverts
+this sum once per tick to bound `b`. This handles a final partial jerk step
+without searching candidate durations. If a changed command moves the target
+inside the minimum stopping distance, the reference can pass it while
+acceleration unwinds at the jerk limit.
+
+For the velocity-feedback error, the planner reference is
 passed through the same measurement and control poles as the measured
 completed-step velocity:
 
@@ -286,7 +295,7 @@ feedforward and diagnostics.
 Velocity feedback and motion authority share one acceleration budget:
 
 $$
-e_v=v_{ref}-v_{feedback},\qquad a_{fb}=K_v e_v
+e_v=v_{feedback,ref}-v_{feedback},\qquad a_{fb}=K_v e_v+a_I
 $$
 
 $$
@@ -303,10 +312,17 @@ $$
 \theta_{target}=\theta_{drive}+\theta_{COM}.
 $$
 
-The optional velocity integral, when enabled by a profile, is bounded and
-anti-windup protected. It is not part of the first-order plant model. Adaptive
-COM learning is likewise a controller feature, not an actuator or plant
-parameter; fixed trim is composed after motion pitch.
+The optional velocity integral is bounded and uses anti-windup. The velocity loop
+adds fixed COM trim after limiting motion pitch. The attitude loop clamps their
+sum to the total pitch limit. With zero fixed trim, the velocity loop alone
+corrects drift from a small physical imbalance.
+
+The v12 configuration and telemetry layouts retain the retired learning fields.
+File loads and runtime overrides require `adaptive_com_trim_enabled = 0`.
+The adaptive gain and limit have no effect. Learning diagnostics, including
+the quiet-rate and block-reason fields, are zero in new telemetry.
+See the [signed offset comparison](../testing/strategy.md#com-trim-comparison)
+for results on the electrical plant.
 
 The outer authority limit applies only to motion demand. It must not lower the
 independent balance recovery clamp. Observer validity gates feedback, while a

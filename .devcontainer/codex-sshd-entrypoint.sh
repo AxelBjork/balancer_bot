@@ -2,6 +2,9 @@
 set -Eeuo pipefail
 
 readonly CODEX_HOME_DIR=/home/vscode/.codex
+readonly GEMINI_HOME_DIR=/home/vscode/.gemini
+readonly ANTIGRAVITY_HUB_DIR=/home/vscode/.antigravity-hub-server
+readonly ANTIGRAVITY_SERVER_DIR=/home/vscode/.antigravity-server
 readonly SSH_HOSTKEY_DIR=/etc/ssh/hostkeys
 readonly SSH_AUTHORIZED_KEYS=/home/vscode/.ssh/authorized_keys
 
@@ -12,6 +15,9 @@ fi
 
 install -d -m 0700 -o vscode -g vscode /home/vscode/.ssh
 install -d -m 0700 -o vscode -g vscode "$CODEX_HOME_DIR"
+install -d -m 0700 -o vscode -g vscode "$GEMINI_HOME_DIR"
+install -d -m 0700 -o vscode -g vscode "$ANTIGRAVITY_HUB_DIR"
+install -d -m 0700 -o vscode -g vscode "$ANTIGRAVITY_SERVER_DIR"
 install -d -m 0755 "$SSH_HOSTKEY_DIR"
 install -d -m 0755 /run/sshd
 

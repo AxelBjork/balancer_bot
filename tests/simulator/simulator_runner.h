@@ -9,90 +9,7 @@
 
 #include "services/control/rate_controller_core.h"
 #include "simulator/balancer_simulator.h"
-
-enum class SimulatorDisturbanceKind : uint8_t {
-  Step = 0,
-  Ramp = 1,
-  HoldBias = 2,
-};
-
-struct SimulatorDisturbance {
-  SimulatorDisturbanceKind kind = SimulatorDisturbanceKind::Step;
-  double start_s = 0.0;
-  double duration_s = 0.0;
-  double force_n = 0.0;
-  double com_bias_rad = 0.0;
-  double force_n_end = 0.0;
-  double com_bias_rad_end = 0.0;
-};
-
-struct SimulatorJoySegment {
-  double start_s = 0.0;
-  double duration_s = 0.0;
-  double forward = 0.0;
-  double turn = 0.0;
-  double forward_end = 0.0;
-  double turn_end = 0.0;
-};
-
-struct SimulatorBraceRestEvent {
-  double start_s = 0.0;
-  double pitch_deg = 67.0;
-};
-
-struct SimulatorScenario {
-  std::string name;
-  double initial_pitch_deg = 0.0;
-  // Simulator-only estimator fixture. Zero preserves normal startup, where
-  // the first gravity sample seeds fused pitch at zero.
-  double initial_fused_pitch_deg = 0.0;
-  double initial_pitch_rate_dps = 0.0;
-  double initial_velocity_mps = 0.0;
-  double com_angle_offset_rad = 0.0;
-  double duration_s = 5.0;
-  PhysicsProfile physics_profile = PhysicsProfile::Simplified;
-  std::optional<SimulatorPhysics> physics_override;
-  std::vector<SimulatorDisturbance> disturbances;
-  std::vector<SimulatorJoySegment> joy_segments;
-  // Simulator-only fixture events used to place an already-running plant
-  // back onto the brace for repeated-recovery tests.
-  std::vector<SimulatorBraceRestEvent> brace_rest_events;
-  double total_mass_scale = 1.0;
-  double pitch_inertia_scale = 1.0;
-  double first_mass_moment_scale = 1.0;
-  // Additional transport delay after sampling; production estimator filter
-  // latency is already present through ImuService and is not included here.
-  double imu_pitch_lag_s = 0.0;
-  uint32_t imu_noise_seed = 0;
-  double accel_noise_std_mps2 = 0.0;
-  double gyro_noise_std_rad_s = 0.0;
-  // Deterministic sensor-path disturbance for offline controller sensitivity
-  // tests. These are not part of the simulator wire request or production
-  // hardware model.
-  double gyro_pitch_disturbance_frequency_hz = 0.0;
-  double gyro_pitch_disturbance_amplitude_rad_s = 0.0;
-  double imu_timestamp_jitter_us = 0.0;
-  double imu_sample_loss_rate = 0.0;
-  std::array<double, 3> accel_bias_mps2{};
-  std::array<double, 3> gyro_bias_rad_s{};
-  double velocity_estimator_bias_mps = 0.0;
-  double velocity_estimator_bias_drift_mps_per_s = 0.0;
-  double velocity_estimator_scale = 1.0;
-  double velocity_estimator_latency_s = 0.0;
-  // Simulator-only physical support for fallen-state recovery scenarios.
-  // The brace is disabled by default and has no effect on ordinary runs.
-  bool brace_enabled = false;
-  double brace_pitch_deg = 67.0;
-  double brace_stiffness_nm_per_rad = 40.0;
-  double brace_damping_nm_s_per_rad = 0.8;
-  // Offline A/B controls for the two v12 fixes. These are not serialized to
-  // hardware and default to the production path.
-  bool simulation_endpoint_continuity_enabled = true;
-  bool simulation_matched_reference_filter_enabled = true;
-  // Simulator-only A/B hook. Production behavior uses the new drive
-  // feedforward composition by default; this is not serialized to hardware.
-  bool simulation_drive_feedforward_enabled = true;
-};
+#include "simulator/simulator_scenario.h"
 
 struct SimulatorTimelineRow {
   double sim_time_s = 0.0;
@@ -153,7 +70,7 @@ struct SimulatorTimelineRow {
   double velocity_integral_limited = 0.0;
   double velocity_anti_windup_active = 0.0;
   double trim_learning_enabled = 0.0;
-  uint32_t trim_learning_block_reason = ComTrimLearningBlockFault;
+  uint32_t trim_learning_block_reason = 0;
   double pitch_error_deg = 0.0;
   double pitch_feedback_sps = 0.0;
   double pitch_rate_feedback_sps = 0.0;
@@ -346,7 +263,8 @@ class SimulatorEngine {
   SimulatorEngine(const SimulatorEngine&) = delete;
   SimulatorEngine& operator=(const SimulatorEngine&) = delete;
 
-  SimulatorTimelineRow step();
+  // An offline fixture can drive MotorRunner only while control is inhibited.
+  SimulatorTimelineRow step(std::optional<double> fixture_sps = std::nullopt);
   void set_joystick(double forward, double turn);
   uint64_t current_time_us() const;
   const BalancerSimulator& simulator() const;

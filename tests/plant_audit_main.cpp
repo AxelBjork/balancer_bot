@@ -102,20 +102,20 @@ void print_profile_audit(PhysicsProfile profile) {
 
   std::cout << "Profile: " << profile_name(profile) << "\n";
   std::cout << "Physics:\n";
-  std::cout << "  max_force_n         = " << physics.max_force_n << "\n";
-  std::cout << "  no_load_speed_mps   = " << physics.no_load_speed_mps << "\n";
-  std::cout << "  traction_coefficient= " << physics.traction_coefficient << "\n";
-  std::cout << "  motor_vel_damping   = " << physics.motor_velocity_damping << "\n";
-  std::cout << "  cart_damping        = " << physics.cart_damping << "\n";
-  std::cout << "  rolling_resistance  = " << physics.rolling_resistance_force_n << " N\n";
-  std::cout << "  static_breakaway   = " << physics.static_breakaway_force_n << " N\n";
-  std::cout << "  pitch_damping       = " << physics.pitch_damping << "\n";
-  std::cout << "  motor_tau_s         = " << physics.motor_tau_s << "\n";
-  std::cout << "  direct_force_per_sps= " << physics.direct_force_per_sps << "\n";
-  std::cout << "  command_delay_s     = " << physics.command_delay_s << "\n";
-  std::cout << "  speed_force_limit   = " << physics.speed_dependent_force_limit << "\n";
-  std::cout << "  force_from_vel_err  = " << physics.force_from_velocity_error << "\n";
-  std::cout << "  phase_limit_steps   = " << physics.phase_error_limit_steps << "\n";
+  std::cout << "  max_force_n         = " << physics.force.max_force_n << "\n";
+  std::cout << "  no_load_speed_mps   = " << physics.force.no_load_speed_mps << "\n";
+  std::cout << "  traction_coefficient= " << physics.contact.traction_coefficient << "\n";
+  std::cout << "  motor_vel_damping   = " << physics.force.motor_velocity_damping << "\n";
+  std::cout << "  cart_damping        = " << physics.body.cart_damping << "\n";
+  std::cout << "  rolling_resistance  = " << physics.contact.rolling_resistance_force_n << " N\n";
+  std::cout << "  static_breakaway   = " << physics.contact.static_breakaway_force_n << " N\n";
+  std::cout << "  pitch_damping       = " << physics.body.pitch_damping << "\n";
+  std::cout << "  motor_tau_s         = " << physics.force.motor_tau_s << "\n";
+  std::cout << "  direct_force_per_sps= " << physics.force.direct_force_per_sps << "\n";
+  std::cout << "  command_delay_s     = " << physics.force.command_delay_s << "\n";
+  std::cout << "  speed_force_limit   = " << physics.force.speed_dependent_force_limit << "\n";
+  std::cout << "  force_from_vel_err  = " << physics.force.force_from_velocity_error << "\n";
+  std::cout << "  phase_limit_steps   = " << physics.force.phase_error_limit_steps << "\n";
   std::cout << "Linearized A:\n";
   for (const auto& row : model.A) {
     print_row(row);

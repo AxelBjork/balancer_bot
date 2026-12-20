@@ -1187,7 +1187,7 @@ Candidate evaluate_candidate(size_t id, size_t round, const Gains& gains, Search
     const bool trim_trusted = !result.rows.empty() && result.rows.back().trim_trusted > 0.5;
     const double final_trim_deg = result.rows.empty() ? 0.0 : result.rows.back().com_trim_deg;
     const double expected_trim_deg =
-        -scenario.com_angle_offset_rad * 180.0 / 3.14159265358979323846;
+        -scenario.plant.com_angle_offset_rad * 180.0 / 3.14159265358979323846;
     std::vector<std::string> failures;
     const bool good = case_is_good(stage, result, metrics, failures);
     candidate.score += case_cost(stage, result, metrics);
@@ -1821,7 +1821,7 @@ void write_focused_timelines(const std::filesystem::path& output_dir,
         mirrored.name = scenarios.front().name.rfind("speed_envelope_", 0) == 0
                             ? "speed_envelope_reverse"
                             : "distance_full_reverse_then_stop";
-        for (auto& segment : mirrored.joy_segments) {
+        for (auto& segment : mirrored.inputs.joy_segments) {
           segment.forward = -segment.forward;
           segment.forward_end = -segment.forward_end;
         }

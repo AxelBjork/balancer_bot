@@ -4,10 +4,10 @@ The maintained controller-level comparison is the Python suite in
 [`tests/python/test_sim_scenarios.py`](../../tests/python/test_sim_scenarios.py).
 Every shared behavior runs against two explicit configurations:
 
-| Model | Physics profile | PID file | Inner gains | Balance ceiling |
-| --- | --- | --- | ---: | ---: |
-| `DirectActuator` | `direct_actuator` | `tests/data/direct_actuator_pid.conf` | `6000 / 350 / 0` | `16000 SPS` |
-| `StepperPhaseElectrical` | `stepper_phase_electrical` | `pid.conf` | `203550 / 1932 / 0` | `16000 SPS` |
+| Model | Physics profile | PID file |
+| --- | --- | --- |
+| `DirectActuator` | `direct_actuator` | `tests/data/direct_actuator_pid.conf` |
+| `StepperPhaseElectrical` | `stepper_phase_electrical` | `pid.conf` |
 
 The physics profiles, geometry, estimator, scenario definitions, and assertions
 are fixed comparison inputs. Tuning changes controller weights only. The
@@ -18,15 +18,14 @@ actuator realization is documented in the
 
 ## Scope
 
-The suite contains 35 named scenario definitions, with composite definitions
-retaining their concrete sub-runs. It covers:
+The matrix reports the individual runs of each composite scenario. It covers
 
-- neutral balance, noise, disturbances, and long-horizon behavior;
-- signed `±1°`, `±2°`, `±4°`, and harder high-angle recovery;
-- drive, stop, reversal, initial velocity, and reduced-authority behavior;
-- attitude-authority and estimator/uncertainty cases;
-- fixed-trim motion and disturbance behavior; adaptive COM acquisition,
-  motion-time COM freeze, and maintenance behavior are explicitly deferred;
+- neutral balance, noise, disturbances, and long-horizon behavior
+- signed `±1°`, `±2°`, `±4°`, and harder high-angle recovery
+- drive, stop, reversal, initial velocity, and reduced-authority behavior
+- attitude-authority and estimator/uncertainty cases
+- motion and disturbances with fixed trim, plus signed ±0.004 rad COM
+  offsets with zero trim on the electrical plant
 - startup and fallover/re-arm boundaries.
 
 Acceptance rejects falls, controller or actuator faults, non-finite state,
@@ -35,31 +34,17 @@ growth. Bounded oscillation remains distinguishable from divergence. Composite
 diagnostics record each signed, disturbance, gain, or uncertainty sub-run in
 the build tree.
 
-## Current result
+## Expected failures
 
-The current host result is:
+Two electrical cases remain strict expected failures on the root profile.
 
-| Model/surface | Result |
-| --- | ---: |
-| `StepperPhaseElectrical` focused matrix | `23 passed, 4 skipped, 8 strict xfailed` |
-| `DirectActuator` focused matrix | `31 passed, 3 skipped, 1 strict xfailed` |
-| Complete `pytest --build` Python run | `130 passed, 7 skipped, 11 expected xfailed` |
-| C++ controller/simulator suite | `259/259 passed` |
+- The noisy 2 N push reaches the balance rail and fallover boundary.
+- A ±0.05 rad physical COM offset leads to about 1.23 m of travel in 45 s
+  with fixed trim set to zero. The smaller ±0.004 rad case must pass in
+  both directions over 60 s.
 
-The StepperPhaseElectrical xfails are intentional and currently represent:
-
-- noisy push and sustained initial-velocity authority boundaries;
-- constant-lean authority and plant-uncertainty boundaries;
-- the retained 50° estimator-limited startup boundary.
-
-The focused matrix deliberately skips adaptive COM acquisition/maintenance and
-the generic reduced-traction override for StepperPhaseElectrical. Two precise
-standalone boundary tests are also expected to xfail: `P=8/s` with `2.5°`
-motion authority, and `100 ms` controller-velocity latency.
-
-The DirectActuator 50° startup case remains its single strict xfail. An
-unexpected pass is a failure under strict xfail semantics and must be reviewed
-before removing a marker.
+An unexpected pass fails the run so the corresponding marker can be reviewed.
+The generated matrix reports the counts for the current run.
 
 ## Artifacts and interpretation
 

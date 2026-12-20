@@ -23,9 +23,6 @@ const PID_NORMAL_FIELDS = [
 const PID_ADVANCED_FIELDS = [
   ["pitch_accel_gain", "Pitch-acceleration gain (SPS/(rad/s²))"],
   ["fixed_com_trim_deg", "Fixed COM trim (deg)"],
-  ["adaptive_com_trim_enabled", "Adaptive COM enabled (0/1)"],
-  ["adaptive_com_trim_gain_deg_per_mps_s", "Adaptive COM gain (deg/(m/s·s))"],
-  ["adaptive_com_trim_limit_deg", "Adaptive COM limit (deg)"],
   ["turn_max_sps", "Turn limit (steps/s)"],
   ["velocity_i_gain_per_s2", "Velocity I gain (1/s²)"],
   ["velocity_i_leak_time_s", "Velocity I leak time (s)"],
@@ -685,7 +682,8 @@ async function loadPid() {
   }
 }
 async function applyPid() {
-  const values={};
+  // Preserve the reserved v12 COM fields in the complete snapshot.
+  const values={...state.pid?.baseline};
   for(const [name] of PID_FIELDS) {
     const value=Number(document.querySelector(`[data-pid-field="${name}"]`)?.value);
     if(!Number.isFinite(value)) {$("#pid-status").textContent=`Enter a finite value for ${name}.`;return;}

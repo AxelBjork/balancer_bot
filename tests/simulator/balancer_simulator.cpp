@@ -126,162 +126,81 @@ bool solve_linear_system(std::array<std::array<double, N + 1>, N> augmented,
 
 }  // namespace
 
+SimulatorPhysics SimulatorConfig::resolved_physics() const {
+  if (physics_override) return *physics_override;
+  return BalancerSimulator::physics_for_profile(profile);
+}
+
+SimulatorPhysics& SimulatorConfig::edit_physics() {
+  if (!physics_override) physics_override = BalancerSimulator::physics_for_profile(profile);
+  return *physics_override;
+}
+
 SimulatorPhysics BalancerSimulator::physics_for_profile(PhysicsProfile profile) {
+  SimulatorPhysics physics;
+  auto& force = physics.force;
   switch (profile) {
     case PhysicsProfile::Simplified:
-      return SimulatorPhysics{
-          .max_force_n = 8.0,
-          .no_load_speed_mps = 1.6,
-          .traction_coefficient = 1.2,
-          .motor_velocity_damping = 30.0,
-          .cart_damping = 0.4,
-          .pitch_damping = 0.04,
-          .motor_tau_s = 0.004,
-          .phase_error_limit_steps = 16.0,
-          .tire_stiffness_n_per_m = 2500.0,
-          .tire_damping_n_s_per_m = 30.0,
-          .wheel_equivalent_mass_kg = 0.10,
-      };
+      physics.body.cart_damping = 0.4;
+      physics.body.pitch_damping = 0.04;
+      physics.contact.traction_coefficient = 1.2;
+      force.max_force_n = 8.0;
+      force.no_load_speed_mps = 1.6;
+      force.motor_velocity_damping = 30.0;
+      force.motor_tau_s = 0.004;
+      force.tire_stiffness_n_per_m = 2500.0;
+      force.tire_damping_n_s_per_m = 30.0;
+      break;
     case PhysicsProfile::Realistic:
-      return SimulatorPhysics{
-          .max_force_n = HardwareNominal::combined_stall_force_n,
-          .no_load_speed_mps = 1.2,
-          .traction_coefficient = 1.0,
-          .motor_velocity_damping = 40.0,
-          // Keep nominal chassis damping at the original baseline until a separate
-          // plant-damping model is justified by hardware evidence.
-          .cart_damping = 1.0,
-          .pitch_damping = 0.02,
-          // Provisional nominal response anchored to the approximately 2 ms
-          // electrical time constant. Pulse-frame and command effects remain
-          // represented separately by the motor runner and phase model.
-          .motor_tau_s = 0.002,
-          .phase_error_limit_steps = 16.0,
-          .tire_stiffness_n_per_m = 3000.0,
-          .tire_damping_n_s_per_m = 35.0,
-          .wheel_equivalent_mass_kg = 0.10,
-      };
     case PhysicsProfile::ActuatorStress:
-      return SimulatorPhysics{
-          .max_force_n = HardwareNominal::combined_stall_force_n,
-          .no_load_speed_mps = 1.2,
-          .traction_coefficient = 1.0,
-          .motor_velocity_damping = 40.0,
-          .cart_damping = 1.0,
-          .pitch_damping = 0.02,
-          // Aggregate robustness case for unmodeled command, pulse, and
-          // drivetrain delay. It is not the approximately 2 ms electrical tau.
-          .motor_tau_s = 0.020,
-          .phase_error_limit_steps = 16.0,
-          .tire_stiffness_n_per_m = 3000.0,
-          .tire_damping_n_s_per_m = 35.0,
-          .wheel_equivalent_mass_kg = 0.10,
-      };
-    case PhysicsProfile::DirectActuator:
-      return SimulatorPhysics{
-          .max_force_n = HardwareNominal::combined_stall_force_n,
-          .no_load_speed_mps = 1.2,
-          .traction_coefficient = 1.0,
-          .motor_velocity_damping = 0.0,
-          // The ideal no-slip reference uses a strong low-frequency
-          // translational return so completed wheel displacement and chassis
-          // velocity remain in the same nominal regime. This is not a
-          // hardware damping estimate.
-          .cart_damping = 40.0,
-          .pitch_damping = 0.02,
-          // Ideal-force reference: no modeled command lag or phase-position
-          // state is included in the attitude-controller authority path. Its
-          // N/SPS authority is intentionally independent of wheel kinematics;
-          // physical 1/32 kinematics belong to StepperPhase.
-          .motor_tau_s = 0.0,
-          .phase_error_limit_steps = 16.0,
-          .tire_stiffness_n_per_m = 3000.0,
-          .tire_damping_n_s_per_m = 35.0,
-          .wheel_equivalent_mass_kg = 0.10,
-          .direct_force = true,
-          .direct_force_per_sps = 80.0 * HardwareNominal::meters_per_step,
-      };
+      force.max_force_n = HardwareNominal::combined_stall_force_n;
+      force.motor_velocity_damping = 40.0;
+      // The stress profile includes aggregate command and drivetrain lag.
+      force.motor_tau_s = profile == PhysicsProfile::ActuatorStress ? 0.020 : 0.002;
+      force.tire_damping_n_s_per_m = 35.0;
+      break;
     case PhysicsProfile::RetiredSimpleForce:
-      // Numeric profile value 4 is accepted only for source compatibility
-      // with old offline callers.  It no longer recreates the 150 ms
-      // SPS-to-force experiment.
-      return physics_for_profile(PhysicsProfile::DirectActuator);
+    case PhysicsProfile::DirectActuator:
+      // Frozen force reference with a strong translational return.
+      physics.actuator = ActuatorModel::DirectForce;
+      physics.body.cart_damping = 40.0;
+      force.max_force_n = HardwareNominal::combined_stall_force_n;
+      force.motor_velocity_damping = 0.0;
+      force.motor_tau_s = 0.0;
+      force.tire_damping_n_s_per_m = 35.0;
+      force.direct_force_per_sps = 80.0 * HardwareNominal::meters_per_step;
+      break;
     case PhysicsProfile::RetiredNoSlipActuator:
-      // Numeric profile value 5 is likewise a migration alias.  The
-      // provisional speed-limited SPS-to-force model has been removed; callers
-      // must use StepperPhaseElectrical for a physical actuator path.
-      return physics_for_profile(PhysicsProfile::StepperPhaseElectrical);
-    case PhysicsProfile::StepperPhase:
-      return SimulatorPhysics{
-          // The first-stage topology model is torque-limited by the ideal
-          // holding-torque scale, not by an SPS-to-force coefficient.
-          .max_force_n = HardwareNominal::stepper_combined_force_n,
-          .no_load_speed_mps = 0.0,
-          .traction_coefficient = 1.0,
-          .motor_velocity_damping = 0.0,
-          .cart_damping = 1.0,
-          .pitch_damping = 0.02,
-          .motor_tau_s = 0.0,
-          .phase_error_limit_steps = 0.0,
-          .tire_stiffness_n_per_m = 0.0,
-          .tire_damping_n_s_per_m = 0.0,
-          .wheel_equivalent_mass_kg = 0.0,
-          .direct_force = false,
-          .direct_force_per_sps = 0.0,
-          .command_delay_s = 0.0,
-          .speed_dependent_force_limit = false,
-          .force_from_velocity_error = false,
-          .stepper_phase = true,
-          .stepper_rotating_inertia_kg_m2_per_motor =
-              HardwareNominal::stepper_rotating_inertia_kg_m2_per_motor,
-          .stepper_motor_relative_damping_nm_s_per_rad = 0.0,
-          .stepper_current_limit_a = HardwareNominal::stepper_current_limit_a,
-          .stepper_bus_voltage_v = 11.1,
-          .max_physical_integration_step_s = 62.5e-6,
-      };
     case PhysicsProfile::StepperPhaseElectrical:
-      return SimulatorPhysics{
-          // Electrical StepperPhase uses an independent wheel/rotor state
-          // coupled to chassis motion through the contact model below. The
-          // actuator itself owns the current, back-EMF, and bus-voltage
-          // states.
-          .max_force_n = HardwareNominal::stepper_combined_force_n,
-          .no_load_speed_mps = 0.0,
-          .traction_coefficient = 1.0,
-          .motor_velocity_damping = 0.0,
-          .cart_damping = 1.0,
-          // Hardware steady-drive captures imply approximately 0.4 N of
-          // velocity-independent wheel-ground resistance after the existing
-          // 1 N*s/m chassis term is accounted for at 0.3 m/s.
-          .rolling_resistance_force_n = 0.4,
-          // The same force is the conservative first breakaway bracket: it
-          // lets the electrical plant hold a small lean at zero speed, as the
-          // hardware does, without changing the moving-force estimate.
-          .static_breakaway_force_n = 0.4,
-          .pitch_damping = 0.02,
-          .motor_tau_s = 0.0,
-          .phase_error_limit_steps = 0.0,
-          .tire_stiffness_n_per_m = 0.0,
-          .tire_damping_n_s_per_m = 0.0,
-          .wheel_equivalent_mass_kg = 0.0,
-          .direct_force = false,
-          .direct_force_per_sps = 0.0,
-          .command_delay_s = 0.0,
-          .speed_dependent_force_limit = false,
-          .force_from_velocity_error = false,
-          .stepper_phase = true,
-          .stepper_phase_electrical = true,
-          .stepper_rotating_inertia_kg_m2_per_motor =
-              HardwareNominal::stepper_rotating_inertia_kg_m2_per_motor,
-          .stepper_motor_relative_damping_nm_s_per_rad =
-              HardwareNominal::stepper_motor_relative_damping_nm_s_per_rad,
-          .stepper_current_limit_a = HardwareNominal::stepper_current_limit_a,
-          .stepper_bus_voltage_v = 11.1,
-          .max_physical_integration_step_s = 62.5e-6,
-      };
+    case PhysicsProfile::StepperPhase:
+      // Both stepper models share kinematics, inertia and integration timing.
+      physics.actuator = ActuatorModel::StepperPhase;
+      physics.max_physical_integration_step_s = 62.5e-6;
+      physics.stepper.rotating_inertia_kg_m2_per_motor =
+          HardwareNominal::stepper_rotating_inertia_kg_m2_per_motor;
+      physics.stepper.current_limit_a = HardwareNominal::stepper_current_limit_a;
+      force = {.max_force_n = HardwareNominal::stepper_combined_force_n,
+               .no_load_speed_mps = 0.0,
+               .motor_velocity_damping = 0.0,
+               .motor_tau_s = 0.0,
+               .phase_error_limit_steps = 0.0,
+               .tire_stiffness_n_per_m = 0.0,
+               .tire_damping_n_s_per_m = 0.0,
+               .wheel_equivalent_mass_kg = 0.0};
+      if (profile != PhysicsProfile::StepperPhase) {
+        physics.actuator = ActuatorModel::StepperPhaseElectrical;
+        physics.stepper.motor_relative_damping_nm_s_per_rad =
+            HardwareNominal::stepper_motor_relative_damping_nm_s_per_rad;
+        // Steady-drive captures suggest 0.4 N beyond viscous drag at 0.3 m/s.
+        // Use the same estimate for the static breakaway threshold.
+        physics.contact.rolling_resistance_force_n = 0.4;
+        physics.contact.static_breakaway_force_n = 0.4;
+      }
+      break;
     default:
       return physics_for_profile(PhysicsProfile::Realistic);
   }
+  return physics;
 }
 
 std::string_view BalancerSimulator::profile_name(PhysicsProfile profile) {
@@ -307,25 +226,24 @@ std::string_view BalancerSimulator::profile_name(PhysicsProfile profile) {
   }
 }
 
+BalancerSimulator::MassProperties::MassProperties(SimulatorMassScale scale)
+    : total_mass_kg(HardwareNominal::total_mass_kg * std::max(0.1, scale.total_mass)),
+      first_mass_moment_kg_m(HardwareNominal::first_mass_moment_kg_m *
+                             std::max(0.1, scale.first_mass_moment)),
+      pitch_inertia_kg_m2(HardwareNominal::pitch_inertia_about_axle_kg_m2 *
+                          std::max(0.1, scale.pitch_inertia)) {}
+
 BalancerSimulator::StepperMassMatrix BalancerSimulator::stepper_mass_matrix(
-    const SimulatorPhysics& physics, double pitch_rad, double total_mass_scale,
-    double first_mass_moment_scale, double pitch_inertia_scale) {
-  return stepper_mass_matrix_with_cosine(
-      physics, std::cos(pitch_rad), total_mass_scale, first_mass_moment_scale,
-      pitch_inertia_scale);
+    const SimulatorPhysics& physics, double pitch_rad, SimulatorMassScale scale) {
+  return stepper_mass_matrix_with_cosine(physics, std::cos(pitch_rad), MassProperties(scale));
 }
 
 BalancerSimulator::StepperMassMatrix BalancerSimulator::stepper_mass_matrix_with_cosine(
-    const SimulatorPhysics& physics, double cos_pitch, double total_mass_scale,
-    double first_mass_moment_scale, double pitch_inertia_scale) {
-  const double total_mass = HardwareNominal::total_mass_kg * std::max(0.1, total_mass_scale);
-  const double first_mass_moment =
-      HardwareNominal::first_mass_moment_kg_m * std::max(0.1, first_mass_moment_scale);
-  const double pitch_inertia =
-      HardwareNominal::pitch_inertia_about_axle_kg_m2 * std::max(0.1, pitch_inertia_scale);
+    const SimulatorPhysics& physics, double cos_pitch, const MassProperties& mass) {
+  const auto& [total_mass, first_mass_moment, pitch_inertia] = mass;
   const double radius = HardwareNominal::stepper_phase_wheel_radius;
   const double rotating_inertia =
-      std::max(0.0, physics.stepper_rotating_inertia_kg_m2_per_motor);
+      std::max(0.0, physics.stepper.rotating_inertia_kg_m2_per_motor);
 
   // T = 1/2 (M + 2 I_w/r^2) x_dot^2 + H cos(theta) x_dot theta_dot
   //     + 1/2 J theta_dot^2.  I_w is the absolute wheel/rotor inertia;
@@ -341,55 +259,36 @@ BalancerSimulator::StepperMassMatrix BalancerSimulator::stepper_mass_matrix_with
 
 BalancerSimulator::BalancerSimulator(const Config& cfg)
     : cfg_(cfg),
+      physics_(cfg.resolved_physics()),
+      mass_(cfg.mass_scale),
       stepper_phase_actuator_(stepper_phase::Parameters{
           .wheel_radius_m = HardwareNominal::stepper_phase_wheel_radius,
-          .full_steps_per_revolution = static_cast<int>(HardwareNominal::full_steps_per_rev),
-          .microsteps_per_full_step =
-              static_cast<int>(HardwareNominal::stepper_phase_microsteps_per_full_step),
-          .current_limit_a = HardwareNominal::stepper_current_limit_a,
+          .current_limit_a = physics_.stepper.current_limit_a,
           .torque_constant_nm_per_a = HardwareNominal::stepper_torque_constant_nm_per_a,
       }),
       stepper_phase_electrical_actuator_(stepper_phase::ElectricalParameters{
           .wheel_radius_m = HardwareNominal::stepper_phase_wheel_radius,
-          .full_steps_per_revolution = static_cast<int>(HardwareNominal::full_steps_per_rev),
-          .microsteps_per_full_step =
-              static_cast<int>(HardwareNominal::stepper_phase_microsteps_per_full_step),
-          .phase_resistance_ohm = 2.3,
-          .phase_inductance_h = 0.0044,
-          .current_limit_a = HardwareNominal::stepper_current_limit_a,
-          .bus_voltage_v = 11.1,
+          .current_limit_a = physics_.stepper.current_limit_a,
+          .bus_voltage_v = physics_.stepper.bus_voltage_v,
           .torque_constant_nm_per_a = HardwareNominal::stepper_torque_constant_nm_per_a,
-          .back_emf_constant_v_per_rad_s =
-              HardwareNominal::stepper_back_emf_constant_v_per_rad_s,
-  }) {
-  physics_ = cfg_.physics_override.value_or(physics_for_profile(cfg_.physics_profile));
-  if (physics_.stepper_phase) {
-    auto ideal_parameters = stepper_phase_actuator_.parameters();
-    ideal_parameters.current_limit_a = physics_.stepper_current_limit_a;
-    stepper_phase_actuator_.set_parameters(ideal_parameters);
-  }
-  if (physics_.stepper_phase_electrical) {
-    auto electrical_parameters = stepper_phase_electrical_actuator_.parameters();
-    electrical_parameters.current_limit_a = physics_.stepper_current_limit_a;
-    electrical_parameters.bus_voltage_v = physics_.stepper_bus_voltage_v;
-    stepper_phase_electrical_actuator_.set_parameters(electrical_parameters);
-  }
-  state_.pitch = cfg_.initial_pitch_deg * kPi / 180.0;
-  state_.pitch_rate = cfg_.initial_pitch_rate_dps * kPi / 180.0;
-  state_.velocity = cfg_.initial_velocity_mps;
-  if (physics_.stepper_phase) {
+          .back_emf_constant_v_per_rad_s = HardwareNominal::stepper_back_emf_constant_v_per_rad_s,
+      }) {
+  state_.pitch = cfg_.initial.pitch_deg * kPi / 180.0;
+  state_.pitch_rate = cfg_.initial.pitch_rate_dps * kPi / 180.0;
+  state_.velocity = cfg_.initial.velocity_mps;
+  if (physics_.uses_stepper()) {
     // The default release has the rotor phase aligned with the commanded
     // field (relative rotor angle zero).  With q = x/r - pitch, the absolute
     // wheel coordinate must therefore start at r * pitch; x's origin is
     // arbitrary, but the no-slip coordinate relation is not.
     state_.position = HardwareNominal::stepper_phase_wheel_radius * state_.pitch;
   }
-  wheel_velocity_mps_ = cfg_.initial_velocity_mps;
-  if (physics_.stepper_phase_electrical) {
+  wheel_velocity_mps_ = cfg_.initial.velocity_mps;
+  if (physics_.uses_electrical_stepper()) {
     const double radius = HardwareNominal::stepper_phase_wheel_radius;
-    stepper_left_relative_velocity_mps_ =
-        cfg_.initial_velocity_mps - radius * state_.pitch_rate;
-    stepper_right_relative_velocity_mps_ = stepper_left_relative_velocity_mps_;
+    left_wheel_.relative_velocity_mps =
+        cfg_.initial.velocity_mps - radius * state_.pitch_rate;
+    right_wheel_.relative_velocity_mps = left_wheel_.relative_velocity_mps;
   }
 }
 
@@ -440,16 +339,12 @@ void BalancerSimulator::set_stepper_relative_angles_for_test(double left_angle_r
   const double mean_relative_angle_rad = 0.5 * (left_angle_rad + right_angle_rad);
   state_.position = HardwareNominal::stepper_phase_wheel_radius *
                     (mean_relative_angle_rad + state_.pitch);
-  if (physics_.stepper_phase_electrical) {
+  if (physics_.uses_electrical_stepper()) {
     const double radius = HardwareNominal::stepper_phase_wheel_radius;
     const double relative_velocity = state_.velocity - radius * state_.pitch_rate;
-    stepper_left_relative_velocity_mps_ = relative_velocity;
-    stepper_right_relative_velocity_mps_ = relative_velocity;
-    stepper_contact_sticking_ = true;
-    stepper_have_cycle_indices_ = false;
-    stepper_accumulated_cycle_slips_left_ = 0;
-    stepper_accumulated_cycle_slips_right_ = 0;
-    stepper_accumulated_slip_distance_m_ = 0.0;
+    left_wheel_ = right_wheel_ = WheelState{};
+    left_wheel_.relative_velocity_mps = right_wheel_.relative_velocity_mps = relative_velocity;
+    accumulated_slip_distance_m_ = 0.0;
   }
 }
 
@@ -469,17 +364,16 @@ void BalancerSimulator::place_on_brace_for_test(double pitch_deg) {
   state_.pitch_rate = 0.0;
   state_.velocity = 0.0;
   wheel_velocity_mps_ = 0.0;
-  if (physics_.stepper_phase_electrical) {
-    stepper_left_relative_velocity_mps_ = 0.0;
-    stepper_right_relative_velocity_mps_ = 0.0;
-    stepper_contact_sticking_ = true;
+  if (physics_.uses_electrical_stepper()) {
+    left_wheel_.relative_velocity_mps = 0.0;
+    right_wheel_.relative_velocity_mps = 0.0;
   }
 }
 
 void BalancerSimulator::step(double dt_s) {
   using Nominal = HardwareNominal;
   const double duration_s = std::max(0.0, dt_s);
-  if (physics_.stepper_phase_electrical) {
+  if (physics_.uses_electrical_stepper()) {
     // The engine presents cumulative STEP positions at event boundaries. The
     // field changes discretely at those boundaries; keep that command fixed
     // while resolving the electrical/mechanical state with smaller physical
@@ -487,7 +381,7 @@ void BalancerSimulator::step(double dt_s) {
     // diagnostics, so polling boundaries cannot change the physical result.
     double end_left_steps = emitted_left_steps_;
     double end_right_steps = emitted_right_steps_;
-    if (physics_.stepper_phase_continuous_field || !have_external_emitted_steps_) {
+    if (physics_.stepper.continuous_field || !have_external_emitted_steps_) {
       const auto& previous_output = stepper_phase_electrical_actuator_.output();
       end_left_steps = previous_output.left.commanded_microstep_position +
                        left_target_sps_ * duration_s;
@@ -529,7 +423,7 @@ void BalancerSimulator::step(double dt_s) {
     return;
   }
   const double max_step_s = physics_.max_physical_integration_step_s;
-  if (physics_.stepper_phase && max_step_s > 0.0 && duration_s > max_step_s) {
+  if (physics_.uses_stepper() && max_step_s > 0.0 && duration_s > max_step_s) {
     double remaining_s = duration_s;
     while (remaining_s > 0.0) {
       const double step_s = std::min(remaining_s, max_step_s);
@@ -539,6 +433,12 @@ void BalancerSimulator::step(double dt_s) {
     return;
   }
   step_once(duration_s);
+}
+
+void BalancerSimulator::WheelState::observe_phase(double unwrapped_error_rad) {
+  const auto next = static_cast<std::int64_t>(std::floor((unwrapped_error_rad + kPi) / (2.0 * kPi)));
+  if (cycle) slips += static_cast<std::uint64_t>(std::abs(next - *cycle));
+  cycle = next;
 }
 
 void BalancerSimulator::step_stepper_electrical_once(double dt_s, double commanded_left_steps,
@@ -553,7 +453,7 @@ void BalancerSimulator::step_stepper_electrical_once(double dt_s, double command
   stepper_phase_electrical_actuator_.set_commanded_microstep_positions(
       commanded_left_steps, commanded_right_steps);
   const auto actuator = stepper_phase_electrical_actuator_.evaluate_relative_with_field_velocity(
-      dt_s, stepper_left_relative_velocity_mps_, stepper_right_relative_velocity_mps_,
+      dt_s, left_wheel_.relative_velocity_mps, right_wheel_.relative_velocity_mps,
       field_velocity_left_mps, field_velocity_right_mps);
   const StepperSnapshot left_snapshot = make_stepper_snapshot(actuator.left);
   const StepperSnapshot right_snapshot = make_stepper_snapshot(actuator.right);
@@ -566,50 +466,48 @@ void BalancerSimulator::step_stepper_electrical_once(double dt_s, double command
                                           : right_snapshot.torque_nm;
   const double radius = Nominal::stepper_phase_wheel_radius;
   const double damping_coefficient =
-      std::max(0.0, physics_.stepper_motor_relative_damping_nm_s_per_rad);
-  const double left_relative_rate = stepper_left_relative_velocity_mps_ / radius;
-  const double right_relative_rate = stepper_right_relative_velocity_mps_ / radius;
+      std::max(0.0, physics_.stepper.motor_relative_damping_nm_s_per_rad);
+  const double left_relative_rate = left_wheel_.relative_velocity_mps / radius;
+  const double right_relative_rate = right_wheel_.relative_velocity_mps / radius;
   const double left_damping_torque_nm = -damping_coefficient * left_relative_rate;
   const double right_damping_torque_nm = -damping_coefficient * right_relative_rate;
   const double left_torque_nm = left_phase_torque_nm + left_damping_torque_nm;
   const double right_torque_nm = right_phase_torque_nm + right_damping_torque_nm;
   const double total_torque_nm = left_torque_nm + right_torque_nm;
 
-  const double total_mass = Nominal::total_mass_kg * std::max(0.1, cfg_.total_mass_scale);
-  const double first_mass_moment =
-      Nominal::first_mass_moment_kg_m * std::max(0.1, cfg_.first_mass_moment_scale);
+  const double total_mass = mass_.total_mass_kg;
+  const double first_mass_moment = mass_.first_mass_moment_kg_m;
   const double Q = state_.pitch + cfg_.com_angle_offset_rad + external_com_bias_rad_;
   const double Q_dot = state_.pitch_rate;
   const double sQ = std::sin(Q);
   const double cQ = std::cos(Q);
-  const double pitch_inertia =
-      Nominal::pitch_inertia_about_axle_kg_m2 * std::max(0.1, cfg_.pitch_inertia_scale);
+  const double pitch_inertia = mass_.pitch_inertia_kg_m2;
   const double wheel_inertia =
-      std::max(1.0e-12, physics_.stepper_rotating_inertia_kg_m2_per_motor);
+      std::max(1.0e-12, physics_.stepper.rotating_inertia_kg_m2_per_motor);
   const double body_x_rhs = external_force_n_ + first_mass_moment * Q_dot * Q_dot * sQ -
-                            physics_.cart_damping * state_.velocity;
+                            physics_.body.cart_damping * state_.velocity;
   const double com_height_m = first_mass_moment / total_mass;
   const double brace_angle_rad =
-      std::clamp(std::abs(cfg_.brace_pitch_deg), 0.0, 89.0) * kPi / 180.0;
+      std::clamp(std::abs(cfg_.brace.pitch_deg), 0.0, 89.0) * kPi / 180.0;
   const double brace_penetration_rad =
-      cfg_.brace_enabled ? std::max(0.0, std::abs(state_.pitch) - brace_angle_rad) : 0.0;
+      cfg_.brace.enabled ? std::max(0.0, std::abs(state_.pitch) - brace_angle_rad) : 0.0;
   const double pitch_sign = state_.pitch >= 0.0 ? 1.0 : -1.0;
   const double outward_rate_rad_s =
-      cfg_.brace_enabled && std::abs(state_.pitch) >= brace_angle_rad &&
+      cfg_.brace.enabled && std::abs(state_.pitch) >= brace_angle_rad &&
               state_.pitch * state_.pitch_rate > 0.0
           ? std::abs(state_.pitch_rate)
           : 0.0;
   const double brace_torque_nm =
-      cfg_.brace_enabled && (brace_penetration_rad > 0.0 || outward_rate_rad_s > 0.0)
-          ? -pitch_sign * (std::max(0.0, cfg_.brace_stiffness_nm_per_rad) *
+      cfg_.brace.enabled && (brace_penetration_rad > 0.0 || outward_rate_rad_s > 0.0)
+          ? -pitch_sign * (std::max(0.0, cfg_.brace.stiffness_nm_per_rad) *
                                brace_penetration_rad +
-                           std::max(0.0, cfg_.brace_damping_nm_s_per_rad) *
+                           std::max(0.0, cfg_.brace.damping_nm_s_per_rad) *
                                outward_rate_rad_s)
           : 0.0;
-  const bool brace_contact_active = cfg_.brace_enabled &&
+  const bool brace_contact_active = cfg_.brace.enabled &&
                                     (brace_penetration_rad > 0.0 || outward_rate_rad_s > 0.0);
-  const double body_pitch_rhs = physics_.gravity_mps2 * first_mass_moment * sQ -
-                                physics_.pitch_damping * Q_dot +
+  const double body_pitch_rhs = physics_.body.gravity_mps2 * first_mass_moment * sQ -
+                                physics_.body.pitch_damping * Q_dot +
                                 external_force_n_ * com_height_m * cQ + brace_torque_nm;
 
   // The wheel contact is with a horizontal ground plane.  In this reduced
@@ -623,11 +521,11 @@ void BalancerSimulator::step_stepper_electrical_once(double dt_s, double command
   // with the solved wheel vertical reaction (Mg minus the brace's vertical
   // reaction), not another pitch projection.
   const double wheel_normal_force =
-      total_mass * std::max(0.0, physics_.gravity_mps2);
+      total_mass * std::max(0.0, physics_.body.gravity_mps2);
   const double traction_limit_each =
-      std::max(0.0, physics_.traction_coefficient) * wheel_normal_force * 0.5;
+      std::max(0.0, physics_.contact.traction_coefficient) * wheel_normal_force * 0.5;
   const double rolling_force_each =
-      std::max(0.0, physics_.rolling_resistance_force_n) * 0.5;
+      std::max(0.0, physics_.contact.rolling_resistance_force_n) * 0.5;
 
   // The four mechanical coordinates are chassis translation, body pitch, and
   // the two wheel/rotor angles relative to the body.  The wheel's absolute
@@ -684,22 +582,20 @@ void BalancerSimulator::step_stepper_electrical_once(double dt_s, double command
   bool static_contact = false;
   bool sticking = false;
 
-  const auto mass_matrix = stepper_mass_matrix_with_cosine(
-      physics_, cQ, cfg_.total_mass_scale, cfg_.first_mass_moment_scale,
-      cfg_.pitch_inertia_scale);
+  const auto mass_matrix = stepper_mass_matrix_with_cosine(physics_, cQ, mass_);
   const double total_motor_force_n = total_torque_nm / radius;
   const double reduced_pitch_rhs = body_pitch_rhs - total_torque_nm;
   const double reduced_force_rhs = body_x_rhs + total_motor_force_n;
   const bool near_zero_contact_velocity =
       std::abs(state_.velocity) <= 1.0e-4 &&
-      std::abs(stepper_left_relative_velocity_mps_ + radius * state_.pitch_rate) <= 1.0e-4 &&
-      std::abs(stepper_right_relative_velocity_mps_ + radius * state_.pitch_rate) <= 1.0e-4;
+      std::abs(left_wheel_.relative_velocity_mps + radius * state_.pitch_rate) <= 1.0e-4 &&
+      std::abs(right_wheel_.relative_velocity_mps + radius * state_.pitch_rate) <= 1.0e-4;
   const double required_static_total_force_n =
       mass_matrix.d22 > 1.0e-12 ? mass_matrix.d12 * reduced_pitch_rhs / mass_matrix.d22 : 0.0;
   const double required_static_resistance_n =
       required_static_total_force_n - reduced_force_rhs;
   const double total_traction_limit_n = 2.0 * traction_limit_each;
-  if (cfg_.stepper_lock_pitch_for_test) {
+  if (cfg_.lock_pitch_for_test) {
     // The isolated actuator envelope holds the body pitch coordinate fixed by
     // an ideal external fixture.  This removes balance-controller dynamics
     // from the contact experiment while retaining chassis translation and the
@@ -738,13 +634,13 @@ void BalancerSimulator::step_stepper_electrical_once(double dt_s, double command
 
     const bool near_zero_locked_velocity =
         std::abs(state_.velocity) <= 1.0e-4 &&
-        std::abs(stepper_left_relative_velocity_mps_) <= 1.0e-4 &&
-        std::abs(stepper_right_relative_velocity_mps_) <= 1.0e-4;
+        std::abs(left_wheel_.relative_velocity_mps) <= 1.0e-4 &&
+        std::abs(right_wheel_.relative_velocity_mps) <= 1.0e-4;
     const double static_left_contact = left_torque_nm / radius;
     const double static_right_contact = right_torque_nm / radius;
-    if (near_zero_locked_velocity && physics_.static_breakaway_force_n > 0.0 &&
-        std::abs(static_left_contact) <= physics_.static_breakaway_force_n &&
-        std::abs(static_right_contact) <= physics_.static_breakaway_force_n &&
+    if (near_zero_locked_velocity && physics_.contact.static_breakaway_force_n > 0.0 &&
+        std::abs(static_left_contact) <= physics_.contact.static_breakaway_force_n &&
+        std::abs(static_right_contact) <= physics_.contact.static_breakaway_force_n &&
         std::abs(static_left_contact) <= traction_limit_each + 1.0e-10 &&
         std::abs(static_right_contact) <= traction_limit_each + 1.0e-10) {
       static_contact = true;
@@ -790,9 +686,9 @@ void BalancerSimulator::step_stepper_electrical_once(double dt_s, double command
         actual_right_contact_n = requested_right_contact_n;
       }
     }
-  } else if (near_zero_contact_velocity && physics_.static_breakaway_force_n > 0.0 &&
+  } else if (near_zero_contact_velocity && physics_.contact.static_breakaway_force_n > 0.0 &&
              std::abs(required_static_resistance_n) <=
-                 std::max(0.0, physics_.static_breakaway_force_n) &&
+                 std::max(0.0, physics_.contact.static_breakaway_force_n) &&
              std::abs(required_static_total_force_n) <= total_traction_limit_n + 1.0e-10) {
     // Preserve the useful low-speed/static behavior of the prior reduction:
     // a finite static resistance can hold the chassis at x_ddot=0, while the
@@ -853,13 +749,13 @@ void BalancerSimulator::step_stepper_electrical_once(double dt_s, double command
   const double velocity_before = state_.velocity;
   const double position_before = state_.position;
   const double pitch_rate_before = state_.pitch_rate;
-  const double left_relative_velocity_before = stepper_left_relative_velocity_mps_;
-  const double right_relative_velocity_before = stepper_right_relative_velocity_mps_;
-  const double slip_before =
-      state_.velocity -
-      (0.5 * (stepper_left_relative_velocity_mps_ +
-               stepper_right_relative_velocity_mps_) +
-       radius * state_.pitch_rate);
+  const double left_relative_velocity_before = left_wheel_.relative_velocity_mps;
+  const double right_relative_velocity_before = right_wheel_.relative_velocity_mps;
+  const auto wheel_surface_speed = [&]() {
+    return 0.5 * (left_wheel_.relative_velocity_mps + right_wheel_.relative_velocity_mps) +
+           radius * state_.pitch_rate;
+  };
+  const double slip_before = state_.velocity - wheel_surface_speed();
 
   state_.velocity += acceleration[0] * dt_s;
   state_.position += 0.5 * (velocity_before + state_.velocity) * dt_s;
@@ -867,69 +763,42 @@ void BalancerSimulator::step_stepper_electrical_once(double dt_s, double command
     state_.velocity = 0.0;
     state_.position = position_before;
   }
-  if (!cfg_.stepper_lock_pitch_for_test) {
+  if (!cfg_.lock_pitch_for_test) {
     state_.pitch_rate += acceleration[1] * dt_s;
     state_.pitch += 0.5 * (pitch_rate_before + state_.pitch_rate) * dt_s;
   }
-  if (!cfg_.stepper_lock_pitch_for_test && std::abs(state_.pitch) > kPi / 2.0) {
+  if (!cfg_.lock_pitch_for_test && std::abs(state_.pitch) > kPi / 2.0) {
     state_.pitch = state_.pitch > 0 ? kPi / 2.0 : -kPi / 2.0;
     state_.pitch_rate = 0.0;
     state_.velocity = 0.0;
   }
 
   if (static_contact || sticking) {
-    stepper_left_relative_velocity_mps_ = state_.velocity - radius * state_.pitch_rate;
-    stepper_right_relative_velocity_mps_ = stepper_left_relative_velocity_mps_;
+    left_wheel_.relative_velocity_mps = state_.velocity - radius * state_.pitch_rate;
+    right_wheel_.relative_velocity_mps = left_wheel_.relative_velocity_mps;
   } else {
     // The solved alpha accelerations are angular (rad/s^2), while the
     // independent state is deliberately stored as relative tangential
     // velocity (m/s) for the actuator/back-EMF interface.
-    stepper_left_relative_velocity_mps_ += radius * acceleration[2] * dt_s;
-    stepper_right_relative_velocity_mps_ += radius * acceleration[3] * dt_s;
+    left_wheel_.relative_velocity_mps += radius * acceleration[2] * dt_s;
+    right_wheel_.relative_velocity_mps += radius * acceleration[3] * dt_s;
   }
-  const double slip_after =
-      state_.velocity -
-      (0.5 * (stepper_left_relative_velocity_mps_ +
-               stepper_right_relative_velocity_mps_) +
-       radius * state_.pitch_rate);
+  const double wheel_surface_velocity = wheel_surface_speed();
+  const double slip_after = state_.velocity - wheel_surface_velocity;
   if (dt_s > 0.0) {
-    stepper_accumulated_slip_distance_m_ +=
+    accumulated_slip_distance_m_ +=
         0.5 * (std::abs(slip_before) + std::abs(slip_after)) * dt_s;
   }
-  stepper_contact_sticking_ = sticking && std::abs(slip_after) <= 1.0e-6;
   stepper_phase_electrical_actuator_.advance_relative_mechanical_state(
       dt_s, left_relative_velocity_before, right_relative_velocity_before,
-      stepper_left_relative_velocity_mps_, stepper_right_relative_velocity_mps_);
+      left_wheel_.relative_velocity_mps, right_wheel_.relative_velocity_mps);
 
-  const auto update_cycle_counter = [&](double unwrapped_phase_error_rad,
-                                        std::int64_t* last_cycle_index,
-                                        std::uint64_t* accumulated_cycles) {
-    const auto cycle_index = static_cast<std::int64_t>(std::floor(
-        (unwrapped_phase_error_rad + kPi) / (2.0 * kPi)));
-    if (stepper_have_cycle_indices_) {
-      const auto difference = cycle_index - *last_cycle_index;
-      if (difference != 0) {
-        *accumulated_cycles += static_cast<std::uint64_t>(std::abs(difference));
-      }
-    }
-    *last_cycle_index = cycle_index;
-    return cycle_index;
-  };
-  const auto left_cycle_index = update_cycle_counter(
-      left_snapshot.unwrapped_electrical_phase_error_rad, &stepper_last_cycle_index_left_,
-      &stepper_accumulated_cycle_slips_left_);
-  const auto right_cycle_index = update_cycle_counter(
-      right_snapshot.unwrapped_electrical_phase_error_rad, &stepper_last_cycle_index_right_,
-      &stepper_accumulated_cycle_slips_right_);
-  stepper_have_cycle_indices_ = true;
+  left_wheel_.observe_phase(left_snapshot.unwrapped_electrical_phase_error_rad);
+  right_wheel_.observe_phase(right_snapshot.unwrapped_electrical_phase_error_rad);
 
   const double average_phase_error =
       0.5 * (left_snapshot.electrical_phase_error_rad +
              right_snapshot.electrical_phase_error_rad);
-  const double wheel_surface_velocity =
-      0.5 * (stepper_left_relative_velocity_mps_ +
-             stepper_right_relative_velocity_mps_) +
-       radius * state_.pitch_rate;
   // In the independent-wheel model this is the actual wheel/rim velocity.
   // It equals chassis velocity while sticking, but intentionally diverges
   // from it when the contact model is slipping.
@@ -1007,13 +876,13 @@ void BalancerSimulator::step_stepper_electrical_once(double dt_s, double command
   diagnostics_.stepper_wheel_angle_right_rad =
       right_snapshot.actual_relative_angle_rad + state_.pitch;
   diagnostics_.stepper_wheel_angular_velocity_left_rad_s =
-      stepper_left_relative_velocity_mps_ / radius + state_.pitch_rate;
+      left_wheel_.relative_velocity_mps / radius + state_.pitch_rate;
   diagnostics_.stepper_wheel_angular_velocity_right_rad_s =
-      stepper_right_relative_velocity_mps_ / radius + state_.pitch_rate;
+      right_wheel_.relative_velocity_mps / radius + state_.pitch_rate;
   diagnostics_.stepper_chassis_ground_velocity_mps = state_.velocity;
   diagnostics_.stepper_slip_velocity_mps =
       state_.velocity - wheel_surface_velocity;
-  diagnostics_.stepper_accumulated_slip_distance_m = stepper_accumulated_slip_distance_m_;
+  diagnostics_.stepper_accumulated_slip_distance_m = accumulated_slip_distance_m_;
   diagnostics_.stepper_wheel_acceleration_mps2 =
       0.5 * radius * (acceleration[2] + acceleration[3]) + radius * acceleration[1];
   diagnostics_.stepper_requested_contact_force_n = requested_contact_total;
@@ -1037,16 +906,16 @@ void BalancerSimulator::step_stepper_electrical_once(double dt_s, double command
       left_snapshot.field_rotor_relative_velocity_rad_s;
   diagnostics_.stepper_field_rotor_relative_velocity_right_rad_s =
       right_snapshot.field_rotor_relative_velocity_rad_s;
-  diagnostics_.stepper_electrical_cycle_index_left = static_cast<double>(left_cycle_index);
-  diagnostics_.stepper_electrical_cycle_index_right = static_cast<double>(right_cycle_index);
+  diagnostics_.stepper_electrical_cycle_index_left = static_cast<double>(*left_wheel_.cycle);
+  diagnostics_.stepper_electrical_cycle_index_right = static_cast<double>(*right_wheel_.cycle);
   diagnostics_.stepper_accumulated_electrical_cycle_slips_left =
-      static_cast<double>(stepper_accumulated_cycle_slips_left_);
+      static_cast<double>(left_wheel_.slips);
   diagnostics_.stepper_accumulated_electrical_cycle_slips_right =
-      static_cast<double>(stepper_accumulated_cycle_slips_right_);
+      static_cast<double>(right_wheel_.slips);
   diagnostics_.stepper_electrical_cycle_slipped_left =
-      stepper_accumulated_cycle_slips_left_ != 0;
+      left_wheel_.slips != 0;
   diagnostics_.stepper_electrical_cycle_slipped_right =
-      stepper_accumulated_cycle_slips_right_ != 0;
+      right_wheel_.slips != 0;
   diagnostics_.stepper_current_ref_a_left = left_snapshot.current_ref_a;
   diagnostics_.stepper_current_ref_b_left = left_snapshot.current_ref_b;
   diagnostics_.stepper_current_a_left = left_snapshot.current_a;
@@ -1083,16 +952,16 @@ void BalancerSimulator::step_once(double dt_s) {
   const double avg_steps_per_sec = 0.5 * (left_target_sps_ + right_target_sps_);
   const double target_wheel_velocity = steps_per_sec_to_wheel_velocity(
       avg_steps_per_sec, Nominal::steps_per_rev, Nominal::wheel_radius);
-  if (physics_.stepper_phase_electrical) {
+  if (physics_.uses_electrical_stepper()) {
     step_stepper_electrical_once(dt_s, emitted_left_steps_, emitted_right_steps_, 0.0, 0.0);
     return;
   }
-  if (physics_.stepper_phase) {
+  if (physics_.uses_stepper()) {
     // The motor runner supplies cumulative STEP-edge positions.  Direct
     // BalancerSimulator users do not have a runner, so retain a deliberately
     // small fallback that advances those positions from the requested SPS.
     // The engine path always takes the exact emitted-step branch.
-    if (physics_.stepper_phase_continuous_field) {
+    if (physics_.stepper.continuous_field) {
       // This is deliberately a debug-only comparison path. It uses the same
       // phase actuator and mechanical equations as the discrete model, but
       // removes only STEP quantization/timing from commanded field motion.
@@ -1110,7 +979,7 @@ void BalancerSimulator::step_once(double dt_s) {
     }
     StepperSnapshot left_snapshot{};
     StepperSnapshot right_snapshot{};
-    if (physics_.stepper_phase_electrical) {
+    if (physics_.uses_electrical_stepper()) {
       if (have_external_emitted_step_indices_) {
         stepper_phase_electrical_actuator_.set_commanded_microstep_indices(
             static_cast<std::int64_t>(emitted_left_steps_),
@@ -1150,7 +1019,7 @@ void BalancerSimulator::step_once(double dt_s) {
     const double right_relative_velocity_rad_s =
         right_snapshot.actual_relative_mechanical_velocity_mps / rotor_radius;
     const double damping_coefficient =
-        std::max(0.0, physics_.stepper_motor_relative_damping_nm_s_per_rad);
+        std::max(0.0, physics_.stepper.motor_relative_damping_nm_s_per_rad);
     const double left_damping_torque_nm = -damping_coefficient * left_relative_velocity_rad_s;
     const double right_damping_torque_nm = -damping_coefficient * right_relative_velocity_rad_s;
     const double left_torque_nm = left_phase_torque_nm + left_damping_torque_nm;
@@ -1158,35 +1027,32 @@ void BalancerSimulator::step_once(double dt_s) {
     total_torque_nm = left_torque_nm + right_torque_nm;
     const double phase_torque_sum_nm = left_phase_torque_nm + right_phase_torque_nm;
     const double applied_force_n = total_torque_nm / Nominal::stepper_phase_wheel_radius;
-    const double T = Nominal::total_mass_kg * std::max(0.1, cfg_.total_mass_scale);
+    const double T = mass_.total_mass_kg;
     const double Q = state_.pitch + cfg_.com_angle_offset_rad + external_com_bias_rad_;
     const double Q_dot = state_.pitch_rate;
     const double sQ = std::sin(Q);
     const double cQ = std::cos(Q);
-    const double H = Nominal::first_mass_moment_kg_m *
-                     std::max(0.1, cfg_.first_mass_moment_scale);
-    const auto mass_matrix = stepper_mass_matrix_with_cosine(
-        physics_, cQ, cfg_.total_mass_scale, cfg_.first_mass_moment_scale,
-        cfg_.pitch_inertia_scale);
+    const double H = mass_.first_mass_moment_kg_m;
+    const auto mass_matrix = stepper_mass_matrix_with_cosine(physics_, cQ, mass_);
     const double d11 = mass_matrix.d11;
     const double d12 = mass_matrix.d12;
     const double d21 = d12;
     const double d22 = mass_matrix.d22;
     const double rhs1_without_contact =
         applied_force_n + external_force_n_ + H * Q_dot * Q_dot * sQ -
-        physics_.cart_damping * state_.velocity;
+        physics_.body.cart_damping * state_.velocity;
     const double com_height_m = H / T;
     const double external_force_pitch_moment = external_force_n_ * com_height_m * cQ;
     // The motor torque enters the constrained equations once: +T/r in the
     // translation equation and the equal/opposite -T reaction on the body.
-    const double rhs2 = physics_.gravity_mps2 * H * sQ -
-                        physics_.pitch_damping * state_.pitch_rate -
+    const double rhs2 = physics_.body.gravity_mps2 * H * sQ -
+                        physics_.body.pitch_damping * state_.pitch_rate -
                         total_torque_nm + external_force_pitch_moment;
     const double det = mass_matrix.determinant;
     const double rolling_resistance_force_n =
-        std::max(0.0, physics_.rolling_resistance_force_n);
+        std::max(0.0, physics_.contact.rolling_resistance_force_n);
     const double static_breakaway_force_n =
-        std::max(0.0, physics_.static_breakaway_force_n);
+        std::max(0.0, physics_.contact.static_breakaway_force_n);
     constexpr double kStaticContactVelocityMps = 1.0e-4;
     bool static_contact = false;
     double contact_resistance_force_n = 0.0;
@@ -1235,7 +1101,7 @@ void BalancerSimulator::step_once(double dt_s) {
       state_.pitch_rate = 0.0;
       state_.velocity = 0.0;
     }
-    if (physics_.stepper_phase_electrical) {
+    if (physics_.uses_electrical_stepper()) {
       stepper_phase_electrical_actuator_.advance_mechanical_state(
           dt_s, velocity_before, pitch_rate_before, state_.velocity, state_.pitch_rate);
     } else {
@@ -1335,12 +1201,12 @@ void BalancerSimulator::step_once(double dt_s) {
     diagnostics_.stepper_voltage_saturated_right = right_snapshot.voltage_saturated;
     return;
   }
-  if (physics_.direct_force) {
+  if (physics_.uses_direct_force()) {
     actuator_time_s_ += std::max(0.0, dt_s);
     double actuator_command_sps = avg_steps_per_sec;
-    if (physics_.command_delay_s > 0.0) {
+    if (physics_.force.command_delay_s > 0.0) {
       command_history_.push_back(DelayedCommand{actuator_time_s_, avg_steps_per_sec});
-      const double target_time_s = actuator_time_s_ - physics_.command_delay_s;
+      const double target_time_s = actuator_time_s_ - physics_.force.command_delay_s;
       while (command_history_.size() >= 2 &&
              command_history_[1].time_s <= target_time_s) {
         command_history_.pop_front();
@@ -1353,25 +1219,25 @@ void BalancerSimulator::step_once(double dt_s) {
       command_history_.clear();
       delayed_command_sps_ = avg_steps_per_sec;
     }
-    const double T = Nominal::total_mass_kg * std::max(0.1, cfg_.total_mass_scale);
+    const double T = mass_.total_mass_kg;
     const double delayed_target_wheel_velocity = steps_per_sec_to_wheel_velocity(
         actuator_command_sps, Nominal::steps_per_rev, Nominal::wheel_radius);
     const double relative_wheel_velocity =
         state_.velocity - Nominal::wheel_radius * state_.pitch_rate;
-    const double desired_force = physics_.force_from_velocity_error
-                                     ? physics_.motor_velocity_damping *
+    const double desired_force = physics_.force.force_from_velocity_error
+                                     ? physics_.force.motor_velocity_damping *
                                            (delayed_target_wheel_velocity -
                                             relative_wheel_velocity)
-                                     : physics_.direct_force_per_sps * actuator_command_sps;
+                                     : physics_.force.direct_force_per_sps * actuator_command_sps;
     const double traction_limit =
-        std::max(0.0, physics_.traction_coefficient) * T * physics_.gravity_mps2;
-    const double fixed_motor_limit = std::max(0.0, physics_.max_force_n);
-    const double speed_fraction = physics_.speed_dependent_force_limit &&
-                                          physics_.no_load_speed_mps > 0.0
+        std::max(0.0, physics_.contact.traction_coefficient) * T * physics_.body.gravity_mps2;
+    const double fixed_motor_limit = std::max(0.0, physics_.force.max_force_n);
+    const double speed_fraction = physics_.force.speed_dependent_force_limit &&
+                                          physics_.force.no_load_speed_mps > 0.0
                                       ? std::abs(relative_wheel_velocity) /
-                                            physics_.no_load_speed_mps
+                                            physics_.force.no_load_speed_mps
                                       : 0.0;
-    const double speed_motor_limit = physics_.speed_dependent_force_limit
+    const double speed_motor_limit = physics_.force.speed_dependent_force_limit
                                          ? fixed_motor_limit *
                                                std::clamp(1.0 - speed_fraction, 0.0, 1.0)
                                          : fixed_motor_limit;
@@ -1379,8 +1245,8 @@ void BalancerSimulator::step_once(double dt_s) {
     const double available_force = std::min(motor_limit, traction_limit);
     const double limited_force =
         std::clamp(desired_force, -available_force, available_force);
-    const double force_alpha = physics_.motor_tau_s > 0.0
-                                   ? std::clamp(dt_s / (physics_.motor_tau_s + dt_s), 0.0, 1.0)
+    const double force_alpha = physics_.force.motor_tau_s > 0.0
+                                   ? std::clamp(dt_s / (physics_.force.motor_tau_s + dt_s), 0.0, 1.0)
                                    : 1.0;
     applied_drive_force_ += force_alpha * (limited_force - applied_drive_force_);
 
@@ -1388,20 +1254,18 @@ void BalancerSimulator::step_once(double dt_s) {
     const double Q_dot = state_.pitch_rate;
     const double sQ = std::sin(Q);
     const double cQ = std::cos(Q);
-    const double H = Nominal::first_mass_moment_kg_m *
-                     std::max(0.1, cfg_.first_mass_moment_scale);
-    const double J = Nominal::pitch_inertia_about_axle_kg_m2 *
-                     std::max(0.1, cfg_.pitch_inertia_scale);
+    const double H = mass_.first_mass_moment_kg_m;
+    const double J = mass_.pitch_inertia_kg_m2;
     const double d11 = T;
     const double d12 = H * cQ;
     const double d21 = H * cQ;
     const double d22 = J;
     const double rhs1 = applied_drive_force_ + external_force_n_ + H * Q_dot * Q_dot * sQ -
-                        physics_.cart_damping * state_.velocity;
+                        physics_.body.cart_damping * state_.velocity;
     const double motor_reaction_torque = applied_drive_force_ * Nominal::wheel_radius;
     const double com_height_m = H / T;
     const double external_force_pitch_moment = external_force_n_ * com_height_m * cQ;
-    const double rhs2 = physics_.gravity_mps2 * H * sQ - physics_.pitch_damping * state_.pitch_rate -
+    const double rhs2 = physics_.body.gravity_mps2 * H * sQ - physics_.body.pitch_damping * state_.pitch_rate -
                         motor_reaction_torque + external_force_pitch_moment;
     const double det = d11 * d22 - d12 * d21;
     const double x_ddot = (d22 * rhs1 - d12 * rhs2) / det;
@@ -1449,25 +1313,25 @@ void BalancerSimulator::step_once(double dt_s) {
     emitted_steps_avg_ += avg_steps_per_sec * dt_s;
   }
   const double emitted_position_m = emitted_steps_avg_ * Nominal::meters_per_step;
-  const double initial_pitch_rad = cfg_.initial_pitch_deg * kPi / 180.0;
+  const double initial_pitch_rad = cfg_.initial.pitch_deg * kPi / 180.0;
   const double relative_wheel_position_m =
       wheel_position_m_ - Nominal::wheel_radius * (state_.pitch - initial_pitch_rad);
   const double relative_wheel_velocity_mps =
       wheel_velocity_mps_ - Nominal::wheel_radius * state_.pitch_rate;
-  const double speed_fraction = physics_.no_load_speed_mps > 0.0
+  const double speed_fraction = physics_.force.no_load_speed_mps > 0.0
                                     ? std::abs(relative_wheel_velocity_mps) /
-                                          physics_.no_load_speed_mps
+                                          physics_.force.no_load_speed_mps
                                     : 1.0;
   const double motor_force_limit =
-      physics_.max_force_n * std::clamp(1.0 - speed_fraction, 0.0, 1.0);
-  const double scaled_robot_mass = Nominal::total_mass_kg * std::max(0.1, cfg_.total_mass_scale);
+      physics_.force.max_force_n * std::clamp(1.0 - speed_fraction, 0.0, 1.0);
+  const double scaled_robot_mass = mass_.total_mass_kg;
   const double traction_limit =
-      std::max(0.0, physics_.traction_coefficient) * scaled_robot_mass * physics_.gravity_mps2;
+      std::max(0.0, physics_.contact.traction_coefficient) * scaled_robot_mass * physics_.body.gravity_mps2;
 
   double effective_command_position_m = emitted_position_m - missed_distance_m_;
   double phase_error_m = effective_command_position_m - relative_wheel_position_m;
   const double phase_limit_m =
-      std::max(1.0, physics_.phase_error_limit_steps) * Nominal::meters_per_step;
+      std::max(1.0, physics_.force.phase_error_limit_steps) * Nominal::meters_per_step;
   const bool phase_saturated = std::abs(phase_error_m) > phase_limit_m;
   if (std::abs(phase_error_m) > phase_limit_m) {
     const double clamped_error = std::clamp(phase_error_m, -phase_limit_m, phase_limit_m);
@@ -1476,23 +1340,23 @@ void BalancerSimulator::step_once(double dt_s) {
     phase_error_m = effective_command_position_m - relative_wheel_position_m;
   }
 
-  const double phase_stiffness = physics_.max_force_n / phase_limit_m;
+  const double phase_stiffness = physics_.force.max_force_n / phase_limit_m;
   const double desired_force =
       phase_stiffness * phase_error_m +
-      physics_.motor_velocity_damping *
+      physics_.force.motor_velocity_damping *
           (target_wheel_velocity - relative_wheel_velocity_mps);
   const double limited_motor_force =
       std::clamp(desired_force, -motor_force_limit, motor_force_limit);
   const bool motor_force_saturated =
       motor_force_limit <= 0.0 || std::abs(desired_force) >= motor_force_limit * 0.999;
 
-  const double force_alpha = (physics_.motor_tau_s > 0.0)
-                                 ? std::clamp(dt_s / (physics_.motor_tau_s + dt_s), 0.0, 1.0)
+  const double force_alpha = (physics_.force.motor_tau_s > 0.0)
+                                 ? std::clamp(dt_s / (physics_.force.motor_tau_s + dt_s), 0.0, 1.0)
                                  : 1.0;
   applied_drive_force_ += force_alpha * (limited_motor_force - applied_drive_force_);
   const double desired_tire_force =
-      physics_.tire_stiffness_n_per_m * (wheel_position_m_ - state_.position) +
-      physics_.tire_damping_n_s_per_m * (wheel_velocity_mps_ - state_.velocity);
+      physics_.force.tire_stiffness_n_per_m * (wheel_position_m_ - state_.position) +
+      physics_.force.tire_damping_n_s_per_m * (wheel_velocity_mps_ - state_.velocity);
   const double tire_force = std::clamp(desired_tire_force, -traction_limit, traction_limit);
   const bool traction_saturated =
       traction_limit <= 0.0 || std::abs(desired_tire_force) >= traction_limit * 0.999;
@@ -1505,11 +1369,9 @@ void BalancerSimulator::step_once(double dt_s) {
   const double sQ = std::sin(Q);
   const double cQ = std::cos(Q);
 
-  const double T = Nominal::total_mass_kg * std::max(0.1, cfg_.total_mass_scale);
-  const double H = Nominal::first_mass_moment_kg_m *
-                   std::max(0.1, cfg_.first_mass_moment_scale);
-  const double J = Nominal::pitch_inertia_about_axle_kg_m2 *
-                   std::max(0.1, cfg_.pitch_inertia_scale);
+  const double T = mass_.total_mass_kg;
+  const double H = mass_.first_mass_moment_kg_m;
+  const double J = mass_.pitch_inertia_kg_m2;
 
   const double d11 = T;
   const double d12 = H * cQ;
@@ -1517,14 +1379,14 @@ void BalancerSimulator::step_once(double dt_s) {
   const double d22 = J;
 
   const double rhs1 =
-      total_force + H * Q_dot * Q_dot * sQ - physics_.cart_damping * state_.velocity;
+      total_force + H * Q_dot * Q_dot * sQ - physics_.body.cart_damping * state_.velocity;
   const double motor_reaction_torque = applied_drive_force_ * Nominal::wheel_radius;
   // Disturbances model a horizontal push at the robot COM.  In this 2D plant,
   // that force creates both a translational force and a pitch moment about the axle.
   const double com_height_m = H / T;
   const double external_force_pitch_moment = external_force_n_ * com_height_m * cQ;
-  const double rhs2 = physics_.gravity_mps2 * H * sQ -
-                      physics_.pitch_damping * state_.pitch_rate - motor_reaction_torque +
+  const double rhs2 = physics_.body.gravity_mps2 * H * sQ -
+                      physics_.body.pitch_damping * state_.pitch_rate - motor_reaction_torque +
                       external_force_pitch_moment;
 
   const double det = d11 * d22 - d12 * d21;
@@ -1536,7 +1398,7 @@ void BalancerSimulator::step_once(double dt_s) {
   state_.pitch_rate += theta_ddot * dt_s;
   state_.pitch += state_.pitch_rate * dt_s;
 
-  const double wheel_mass = std::max(0.01, physics_.wheel_equivalent_mass_kg);
+  const double wheel_mass = std::max(0.01, physics_.force.wheel_equivalent_mass_kg);
   const double wheel_accel = (applied_drive_force_ - tire_force) / wheel_mass;
   wheel_velocity_mps_ += wheel_accel * dt_s;
   wheel_position_m_ += wheel_velocity_mps_ * dt_s;
@@ -1590,9 +1452,9 @@ ipc::ImuRawPayload BalancerSimulator::make_raw_imu_payload(uint64_t sim_time_us)
 
   ipc::ImuRawPayload payload{};
   payload.acc = {
-      body_x_accel - physics_.gravity_mps2 * std::sin(body_pitch),
+      body_x_accel - physics_.body.gravity_mps2 * std::sin(body_pitch),
       0.0,
-      body_z_accel - physics_.gravity_mps2 * std::cos(body_pitch),
+      body_z_accel - physics_.body.gravity_mps2 * std::cos(body_pitch),
   };
   payload.gyr = {
       0.0,
@@ -1613,9 +1475,9 @@ BalancerSimulator::LinearizedUprightModel BalancerSimulator::linearized_upright_
   const double J = HardwareNominal::pitch_inertia_about_axle_kg_m2;
 
   const double rotating_inertia =
-      std::max(0.0, physics.stepper_rotating_inertia_kg_m2_per_motor);
+      std::max(0.0, physics.stepper.rotating_inertia_kg_m2_per_motor);
   const double d11 = T +
-                     (physics.stepper_phase ? 2.0 * rotating_inertia /
+                     (physics.uses_stepper() ? 2.0 * rotating_inertia /
                                                  (HardwareNominal::stepper_phase_wheel_radius *
                                                   HardwareNominal::stepper_phase_wheel_radius)
                                              : 0.0);
@@ -1627,9 +1489,9 @@ BalancerSimulator::LinearizedUprightModel BalancerSimulator::linearized_upright_
   const double d22 = J;
   const double det = d11 * d22 - d12 * d21;
 
-  const double v_coeff = -(d22 * physics.cart_damping) / det;
-  const double theta_coeff = -(d12 * physics.gravity_mps2 * H) / det;
-  const double theta_dot_coeff = (d12 * physics.pitch_damping) / det;
+  const double v_coeff = -(d22 * physics.body.cart_damping) / det;
+  const double theta_coeff = -(d12 * physics.body.gravity_mps2 * H) / det;
+  const double theta_dot_coeff = (d12 * physics.body.pitch_damping) / det;
   // Horizontal disturbances act at the COM. At upright their lever-arm
   // moment cancels the axle-force-induced angular acceleration, leaving the
   // expected translational acceleration of the complete robot mass.
@@ -1637,9 +1499,9 @@ BalancerSimulator::LinearizedUprightModel BalancerSimulator::linearized_upright_
   const double horizontal_force_to_x_ddot = d22 / det - d12 * com_height_m / det;
   const double motor_force_to_x_ddot = d12 * HardwareNominal::wheel_radius / det;
 
-  const double q_v_coeff = (d21 * physics.cart_damping) / det;
-  const double q_theta_coeff = (d11 * physics.gravity_mps2 * H) / det;
-  const double q_theta_dot_coeff = -(d11 * physics.pitch_damping) / det;
+  const double q_v_coeff = (d21 * physics.body.cart_damping) / det;
+  const double q_theta_coeff = (d11 * physics.body.gravity_mps2 * H) / det;
+  const double q_theta_dot_coeff = -(d11 * physics.body.pitch_damping) / det;
   const double horizontal_force_to_q_ddot = -d21 / det + d11 * com_height_m / det;
   const double motor_force_to_q_ddot = -d11 * HardwareNominal::wheel_radius / det;
 
@@ -1660,7 +1522,7 @@ std::array<double, 4> BalancerSimulator::overdamped_candidate_poles(
     const SimulatorPhysics& physics) {
   const auto model = linearized_upright_model(physics);
   const double open_loop_pitch_rate = std::sqrt(std::max(0.0, model.A[3][2]));
-  const double actuator_limited_rate = 0.5 / std::max(physics.motor_tau_s, 0.02);
+  const double actuator_limited_rate = 0.5 / std::max(physics.force.motor_tau_s, 0.02);
   const double base =
       std::clamp(std::min(1.25 * open_loop_pitch_rate, actuator_limited_rate), 1.0, 8.0);
   return {{-0.45 * base, -0.75 * base, -1.05 * base, -1.35 * base}};

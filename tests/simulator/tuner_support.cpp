@@ -17,8 +17,8 @@ constexpr double kSettledDurationS = 0.5;
 
 double event_start_s(const SimulatorScenario& scenario) {
   double start = std::numeric_limits<double>::infinity();
-  for (const auto& disturbance : scenario.disturbances) start = std::min(start, disturbance.start_s);
-  for (const auto& segment : scenario.joy_segments) start = std::min(start, segment.start_s);
+  for (const auto& disturbance : scenario.inputs.disturbances) start = std::min(start, disturbance.start_s);
+  for (const auto& segment : scenario.inputs.joy_segments) start = std::min(start, segment.start_s);
   return std::isfinite(start) ? start : 0.0;
 }
 
@@ -151,7 +151,7 @@ ActiveCommandInterval first_active_command_interval(const SimulatorRunResult& re
   if (result.scenario.name.rfind("speed_envelope_", 0) == 0) {
     double start_s = std::numeric_limits<double>::infinity();
     double end_s = 0.0;
-    for (const auto& segment : result.scenario.joy_segments) {
+    for (const auto& segment : result.scenario.inputs.joy_segments) {
       if (segment.duration_s <= 0.0 ||
           (std::abs(segment.forward) <= 1e-9 && std::abs(segment.forward_end) <= 1e-9)) {
         continue;
@@ -166,10 +166,10 @@ ActiveCommandInterval first_active_command_interval(const SimulatorRunResult& re
     return {};
   }
 
-  for (const auto& segment : result.scenario.joy_segments) {
+  for (const auto& segment : result.scenario.inputs.joy_segments) {
     if (segment.duration_s <= 0.0 || std::abs(segment.forward) <= 1e-9) continue;
     double end_s = std::min(result.scenario.duration_s, segment.start_s + segment.duration_s);
-    for (const auto& other : result.scenario.joy_segments) {
+    for (const auto& other : result.scenario.inputs.joy_segments) {
       if (other.start_s > segment.start_s + 1e-9) end_s = std::min(end_s, other.start_s);
     }
     if (end_s > segment.start_s + 1e-9) {
@@ -234,7 +234,7 @@ void calculate_hold_metrics(const SimulatorRunResult& result, ScenarioMetrics& m
   constexpr double kHoldWindowS = 1.0;
   HoldWindowAccumulator accumulated;
 
-  for (const auto& segment : result.scenario.joy_segments) {
+  for (const auto& segment : result.scenario.inputs.joy_segments) {
     if (segment.duration_s <= 0.0) continue;
     const double command_end = std::abs(segment.forward_end) > 1e-9
                                    ? segment.forward_end
@@ -247,7 +247,7 @@ void calculate_hold_metrics(const SimulatorRunResult& result, ScenarioMetrics& m
     }
 
     double active_end_s = segment.start_s + segment.duration_s;
-    for (const auto& other : result.scenario.joy_segments) {
+    for (const auto& other : result.scenario.inputs.joy_segments) {
       if (other.start_s > segment.start_s + 1e-9) {
         active_end_s = std::min(active_end_s, other.start_s);
       }
@@ -308,12 +308,12 @@ void calculate_release_metrics(const SimulatorRunResult& result, ScenarioMetrics
   const auto& rows = result.rows;
   if (rows.size() < 2) return;
 
-  for (const auto& segment : result.scenario.joy_segments) {
+  for (const auto& segment : result.scenario.inputs.joy_segments) {
     const double release_s = segment.start_s + segment.duration_s;
     if (segment.duration_s <= 0.0 || release_s >= result.scenario.duration_s) continue;
 
     double next_command_s = result.scenario.duration_s;
-    for (const auto& other : result.scenario.joy_segments) {
+    for (const auto& other : result.scenario.inputs.joy_segments) {
       if (other.start_s > release_s + 1e-9) {
         next_command_s = std::min(next_command_s, other.start_s);
       }
@@ -419,13 +419,13 @@ ScenarioMetrics calculate_tuning_metrics(const SimulatorRunResult& result) {
   double command_squared = 0.0;
   size_t command_count = 0;
   double previous_command = rows.front().u_sps;
-  double initial_rate = result.scenario.initial_pitch_rate_dps;
+  double initial_rate = result.scenario.plant.initial.pitch_rate_dps;
   double observed_rate_sign = initial_rate;
   bool arrested = false;
   double continuous_saturation_s = 0.0;
   double first_peak = 0.0;
   double rebound = 0.0;
-  double primary_pitch_sign = result.scenario.initial_pitch_deg;
+  double primary_pitch_sign = result.scenario.plant.initial.pitch_deg;
   bool pitch_crossed_zero = false;
   double final_velocity_sum = 0.0;
   size_t final_velocity_count = 0;

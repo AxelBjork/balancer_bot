@@ -98,8 +98,9 @@ The maps are abbreviated below for readability; the actual response contains all
 }
 ```
 
-The complete numeric snapshot has these 19 fields, presented in the same order as the dashboard
-and reflected PID payload:
+The complete numeric snapshot still includes all 19 v12 fields. The dashboard preserves
+the three retired adaptive COM fields from the baseline when sending an override.
+`adaptive_com_trim_enabled` must be zero. The gain and limit have no effect.
 
 ```text
 pitch_gain, pitch_rate_gain, pitch_accel_gain, drive_max_velocity_mps,

@@ -129,6 +129,10 @@ class RateControllerHarness {
     actuator_fault_ = fault;
   }
 
+  void enableMomentumRecovery() {
+    core_.enableMomentumRecoveryForSimulation();
+  }
+
   void setSimulationOuterLoopOptions(bool endpoint_continuity_enabled,
                                      bool matched_reference_filter_enabled) {
     core_.setSimulationOuterLoopOptions(endpoint_continuity_enabled,
@@ -515,6 +519,30 @@ TEST(ConfigPidV12Test, OptionalControllerEnabledDisablesActuationMode) {
   std::filesystem::remove(path);
 }
 
+TEST(ConfigPidV12Test, RejectsRetiredAdaptiveTrimWithoutApplyingOtherChanges) {
+  ScopedConfigPidRestore restore;
+  ASSERT_NO_THROW(ConfigPid::load(std::string(BALANCER_REPO_ROOT) + "/pid.conf"));
+  const auto generation = ConfigPid::generation();
+  const double initial_gain = ConfigPid::values.pitch_gain;
+  auto updated = ConfigPid::numeric_values();
+  updated.pitch_gain += 1.0;
+  updated.adaptive_com_trim_enabled = 1.0;
+  EXPECT_EQ(ConfigPid::validate_numeric(updated), ConfigPidValidationCode::OutOfRange);
+  EXPECT_THROW(ConfigPid::apply_numeric(updated), std::invalid_argument);
+
+  std::string contents(valid_pid_v12_config());
+  const std::string key = "adaptive_com_trim_enabled = ";
+  const auto pos = contents.find(key);
+  ASSERT_NE(pos, std::string::npos);
+  contents.at(pos + key.size()) = '1';
+  const auto path = write_temp_pid_config(contents);
+  EXPECT_THROW(ConfigPid::load(path.string()), std::runtime_error);
+  std::filesystem::remove(path);
+  EXPECT_EQ(ConfigPid::generation(), generation);
+  EXPECT_EQ(ConfigPid::values.pitch_gain, initial_gain);
+  EXPECT_EQ(ConfigPid::values.adaptive_com_trim_enabled, 0.0);
+}
+
 TEST(ConfigPidV12Test, RejectsUnknownDuplicateMissingNonFiniteAndInvalidValues) {
   const std::vector<std::string> invalid = {
       std::string(valid_pid_v12_config()) + "legacy_gain = 1\n",
@@ -623,6 +651,117 @@ TEST(ControlServicePidConfigTest, PublishesStatusAndRejectsAtomically) {
   EXPECT_DOUBLE_EQ(ConfigPid::values.pitch_rate_gain, 370.0);
 }
 
+TEST(RateControllerCoreTest, BraceRunupRequiresRestAndFreshCommandIntoLean) {
+  for (const double sign : {-1.0, 1.0}) {
+    RateControllerHarness h;
+    h.enableMomentumRecovery();
+    const double pitch = sign * 67.0 * M_PI / 180.0;
+    h.setJoystick(sign, 0.0);
+    h.run_steps(120, 0.0025, pitch);
+    EXPECT_DOUBLE_EQ(h.runner().lastLeft(), 0.0);
+    h.setJoystick(0.0, 0.0);
+    h.run_steps(110, 0.0025, pitch);
+    h.setJoystick(-sign, 0.0);
+    h.run_steps(2, 0.0025, pitch);
+    EXPECT_DOUBLE_EQ(h.runner().lastLeft(), 0.0);
+    h.setJoystick(0.0, 0.0);
+    h.runner().setActualSpeedSps(1000);
+    h.run_steps(110, 0.0025, pitch);
+    h.setJoystick(sign, 0.0);
+    h.run_steps(2, 0.0025, pitch);
+    EXPECT_DOUBLE_EQ(h.runner().lastLeft(), 0.0);
+  }
+}
+
+TEST(RateControllerCoreTest, BraceRunupAbortsWithoutRetryWhileHeld) {
+  for (const double sign : {-1.0, 1.0}) {
+    for (const std::string action : {"release", "turn", "reverse", "stale", "fault", "rate",
+                                     "no steps", "outside band"}) {
+      SCOPED_TRACE(action);
+      RateControllerHarness h;
+      h.enableMomentumRecovery();
+      const double pitch = sign * 67.0 * M_PI / 180.0;
+      h.run_steps(110, 0.0025, pitch);
+      h.setJoystick(sign, 0.0);
+      h.run_steps(3, 0.0025, pitch);
+      ASSERT_LT(sign * h.runner().lastLeft(), 0.0);
+      ASSERT_EQ(h.runner().lastRight(), h.runner().lastLeft());
+      if (action == "release") h.setJoystick(0.0, 0.0);
+      if (action == "turn") h.setJoystick(sign, 0.5);
+      if (action == "reverse") h.setJoystick(-sign, 0.0);
+      if (action == "fault") h.setActuatorFault(true);
+      if (action == "stale") {
+        h.tick(0.0025, 325000);
+        EXPECT_TRUE(h.telemetry().back().controller_fault_flags & ControllerFaultStaleImu);
+      } else {
+        const double angle = action == "outside band" ? sign * 71.0 * M_PI / 180.0 : pitch;
+        h.run_steps(action == "no steps" ? 16 : 1, 0.0025, angle, action == "rate" ? sign : 0.0);
+      }
+      EXPECT_DOUBLE_EQ(h.runner().lastLeft(), 0.0);
+      EXPECT_DOUBLE_EQ(h.runner().lastRight(), 0.0);
+      EXPECT_TRUE(h.telemetry().back().controller_fault_flags & ControllerFaultFallover);
+      h.setActuatorFault(false);
+      h.setJoystick(sign, 0.0);
+      h.run_steps(4, 0.0025, pitch);
+      EXPECT_DOUBLE_EQ(h.runner().lastLeft(), 0.0);
+    }
+  }
+}
+
+TEST(RateControllerCoreTest, BraceRunupChecksBothCountersAndFreshFeedback) {
+  for (const std::string fault : {"left", "right", "missing", "invalid imu"}) {
+    SCOPED_TRACE(fault);
+    RateControllerCore core;
+    core.enableMomentumRecoveryForSimulation();
+    Telemetry latest{};
+    core.setTelemetrySink([&](const Telemetry& sample) { latest = sample; });
+    double steps = 0.0;
+    for (int tick = 0; tick <= 310; ++tick) {
+      ImuSample imu{};
+      imu.t = std::chrono::steady_clock::time_point(std::chrono::microseconds(2500 * tick));
+      imu.angle_rad = 67.0 * M_PI / 180.0;
+      if (tick == 200 && fault == "invalid imu") {
+        imu.angle_rad = std::numeric_limits<double>::quiet_NaN();
+      }
+      core.pushImu(imu);
+      core.setJoystick({tick < 110 ? 0.0 : 0.06, 0.0});
+      steps += latest.u_sps * 0.0025;
+      const auto count = std::llround(steps);
+      if (tick != 200 || fault != "missing") {
+        core.setMotorFeedback(tick >= 200 && fault == "left" ? 0 : count,
+                              tick >= 200 && fault == "right" ? 0 : count, false);
+      }
+      core.step(0.0025, imu.t);
+      if (tick == 199) {
+        ASSERT_LT(latest.u_sps, -15000.0);
+      }
+      // Missing inputs abort on the control tick. Counter deltas are checked
+      // every four ticks from tick 110, so the first check after 200 is 202.
+      const bool counter_fault = fault == "left" || fault == "right";
+      if (tick >= (counter_fault ? 202 : 200)) {
+        EXPECT_DOUBLE_EQ(latest.u_sps, 0.0);
+        EXPECT_NE(latest.controller_fault_flags, ControllerFaultNone);
+      }
+    }
+  }
+}
+
+TEST(RateControllerCoreTest, BraceCatchTimesOutIfBodyStaysFallen) {
+  RateControllerHarness h;
+  h.enableMomentumRecovery();
+  constexpr double pitch = 67.0 * M_PI / 180.0;
+  h.run_steps(110, 0.0025, pitch);
+  h.setJoystick(0.06, 0.0);
+  for (int tick = 0; tick < 190; ++tick) {
+    h.runner().setActualSpeedSps(h.runner().lastLeft());
+    h.run_steps(1, 0.0025, pitch);
+  }
+  ASSERT_GT(h.runner().lastLeft(), 0.0);
+  h.run_steps(220, 0.0025, pitch);
+  EXPECT_DOUBLE_EQ(h.runner().lastLeft(), 0.0);
+  EXPECT_TRUE(h.telemetry().back().controller_fault_flags & ControllerFaultFallover);
+}
+
 TEST(VelocityReferencePlannerTest, AcceleratesAndReportsTheActualTransition) {
   VelocityReferencePlanner planner;
 
@@ -675,6 +814,23 @@ TEST(VelocityReferencePlannerTest, NegativeToPositiveReversalIsSymmetric) {
   const auto opposite = planner.update(0.5, 0.1, 3.0, 1.0);
   EXPECT_DOUBLE_EQ(opposite.reference_velocity_mps, 0.3);
   EXPECT_DOUBLE_EQ(opposite.reference_acceleration_mps2, 3.0);
+}
+
+TEST(VelocityReferencePlannerTest, BothPlannerModesBrakeToZeroOnSignedReversal) {
+  for (const bool continuous : {false, true}) {
+    for (const double sign : {-1.0, 1.0}) {
+      VelocityReferencePlanner planner;
+      planner.setEndpointContinuityEnabled(continuous);
+      planner.reset(sign * 0.5);
+      const auto brake = planner.update(-sign, 0.125, 1.0, 2.0);
+      EXPECT_EQ(brake.reference_velocity_mps, sign * 0.25);
+      const auto paused = planner.update(-sign, 0.0, 1.0, 2.0);
+      EXPECT_EQ(paused.reference_velocity_mps, brake.reference_velocity_mps);
+      EXPECT_EQ(paused.reference_acceleration_mps2, continuous ? -sign * 2.0 : 0.0);
+      EXPECT_EQ(planner.update(-sign, 0.125, 1.0, 2.0).reference_velocity_mps, 0.0);
+      EXPECT_EQ(planner.update(-sign, 0.125, 1.0, 2.0).reference_velocity_mps, -sign * 0.125);
+    }
+  }
 }
 
 TEST(VelocityReferencePlannerTest, NeverOvershootsTargetAndHandlesVariableDt) {
@@ -758,6 +914,45 @@ TEST(VelocityReferencePlannerTest, JerkLimitedArrivalEndsVelocityAndAcceleration
   EXPECT_TRUE(reached_target);
 }
 
+TEST(VelocityReferencePlannerTest, FractionalBrakingRampArrivesWithoutJerkSpike) {
+  // 1.5 / (4 * 0.01) = 37.5 ticks. The old cubic search missed this
+  // landing and dropped the full 1.5 m/s^2 in one tick (150 m/s^3).
+  for (const double sign : {-1.0, 1.0}) {
+    VelocityReferencePlanner planner;
+    planner.reset(sign * 1.5);
+    auto previous = planner.state();
+    for (int tick = 0; tick < 140; ++tick) {
+      const auto next = planner.update(0.0, 0.01, 1.0, 1.5, 4.0);
+      EXPECT_GE(sign * next.reference_velocity_mps, 0.0);
+      EXPECT_LE(sign * next.reference_acceleration_mps2, 1e-12);
+      EXPECT_LE(std::abs(next.reference_acceleration_mps2), 1.5);
+      EXPECT_LE(std::abs(next.reference_jerk_mps3), 4.0 + 1e-10);
+      EXPECT_NEAR(next.reference_velocity_mps - previous.reference_velocity_mps,
+                  0.005 * (previous.reference_acceleration_mps2 +
+                           next.reference_acceleration_mps2), 1e-12);
+      previous = next;
+    }
+    EXPECT_DOUBLE_EQ(previous.reference_velocity_mps, 0.0);
+    EXPECT_DOUBLE_EQ(previous.reference_acceleration_mps2, 0.0);
+  }
+}
+
+TEST(VelocityReferencePlannerTest, RetargetInsideStoppingDistanceUnwindsAtBoundedJerk) {
+  for (const double sign : {-1.0, 1.0}) {
+    VelocityReferencePlanner planner;
+    for (int tick = 0; tick < 25; ++tick) {
+      planner.update(sign * 1.5, 0.01, 1.0, 1.5, 4.0);
+    }
+    const double target = planner.state().reference_velocity_mps + sign * 0.001;
+    for (int tick = 0; tick < 150; ++tick) {
+      const auto next = planner.update(target, 0.01, 1.0, 1.5, 4.0);
+      EXPECT_LE(std::abs(next.reference_jerk_mps3), 4.0 + 1e-10);
+    }
+    EXPECT_DOUBLE_EQ(planner.state().reference_velocity_mps, target);
+    EXPECT_DOUBLE_EQ(planner.state().reference_acceleration_mps2, 0.0);
+  }
+}
+
 TEST(RateControllerCoreTest, MatchedReferenceFilterIsUsedForVelocityPError) {
   ScopedConfigPidRestore restore;
   set_zeroed_gain_audit_config();
@@ -834,26 +1029,19 @@ TEST(RateControllerCoreTest, MatchedReferenceFilterTracksAnIdealReferenceTraject
   }
 }
 
-TEST(RateControllerCoreTest, RuntimePidGenerationRefreshesAndKeepsAdaptiveTrimDisabled) {
+TEST(RateControllerCoreTest, RuntimePidGenerationUpdatesFixedTrim) {
   ScopedConfigPidRestore restore;
   set_zeroed_gain_audit_config();
-  ConfigPid::values.adaptive_com_trim_enabled = 0.0;
-  ConfigPid::values.adaptive_com_trim_gain_deg_per_mps_s = 0.01;
-  ConfigPid::values.adaptive_com_trim_limit_deg = 4.0;
-
   RateControllerHarness harness;
-  harness.setJoystick(0.0, 0.0);
-  harness.runner().setActualSpeedSps(100.0);
-  harness.run_steps(800, 1.0 / 400.0);
-  EXPECT_FALSE(harness.telemetry().back().adaptive_com_trim_enabled);
-  EXPECT_NEAR(harness.telemetry().back().com_trim_deg, 0.0, 1e-9);
+  harness.run_steps(4, 1.0 / 400.0);
+  EXPECT_DOUBLE_EQ(harness.telemetry().back().pitch_sp_deg, 0.0);
 
   ConfigPidValues updated = ConfigPid::numeric_values();
-  updated.adaptive_com_trim_limit_deg = 0.25;
+  updated.fixed_com_trim_deg = -0.5;
   ASSERT_NO_THROW(ConfigPid::apply_numeric(updated));
-  harness.run_steps(1, 1.0 / 400.0);
-  EXPECT_FALSE(harness.telemetry().back().adaptive_com_trim_enabled);
-  EXPECT_NEAR(harness.telemetry().back().com_trim_deg, 0.0, 1e-9);
+  harness.run_steps(4, 1.0 / 400.0);
+  EXPECT_DOUBLE_EQ(harness.telemetry().back().com_trim_deg, -0.5);
+  EXPECT_NEAR(harness.telemetry().back().pitch_sp_deg, -0.5, 1e-9);
 }
 
 TEST(InputServiceTest, ExternalCommandFallsBackButXboxPriorityClearsIt) {
@@ -1487,6 +1675,68 @@ TEST(RateControllerCoreTest, CorrectedVelocityRejectsCompletedStepCounterReset) 
   EXPECT_NEAR(h.telemetry().back().corrected_axle_velocity_sps, 0.0, 1e-12);
 }
 
+TEST(RateControllerCoreTest, CounterResetReseedsBothFilterPathsWithoutRestartingPlanner) {
+  ScopedConfigPidRestore restore;
+  set_zeroed_gain_audit_config();
+  ConfigPid::values.planner_max_jerk_mps3 = 1.0;
+  ConfigPid::values.velocity_gain_per_s = 1.0;
+  ConfigPid::values.velocity_i_gain_per_s2 = 1.0;
+  for (const double cutoff : {1.0, static_cast<double>(Config::fc_velocity_hz)}) {
+    ConfigPid::values.velocity_feedback_cutoff_hz = cutoff;
+    for (const double sign : {-1.0, 1.0}) {
+      RateControllerHarness h;
+      h.setJoystick(sign, 0.0);
+      h.run_steps(40, 1.0 / 400.0);
+      const double before = h.telemetry().back().reference_velocity_mps;
+
+      h.runner().setActualSteps(sign * 1'000'000.0);
+      h.run_steps(4, 1.0 / 400.0);
+      const auto& reset = h.telemetry().back();
+      EXPECT_FALSE(reset.velocity_feedback_valid);
+      EXPECT_DOUBLE_EQ(reset.velocity_integral_state_mps_s, 0.0);
+      EXPECT_GT(sign * (reset.reference_velocity_mps - before), 0.0);
+
+      h.runner().setActualSpeedSps(sign * 500.0);
+      h.run_steps(4, 1.0 / 400.0);
+      const auto& seeded = h.telemetry().back();
+      EXPECT_TRUE(seeded.velocity_feedback_valid);
+      EXPECT_NEAR(seeded.velocity_control_sps, sign * 500.0, 1e-10);
+      EXPECT_DOUBLE_EQ(seeded.completed_step_acceleration_sps2, 0.0);
+      EXPECT_DOUBLE_EQ(seeded.velocity_feedback_reference_mps, seeded.reference_velocity_mps);
+      EXPECT_NEAR(seeded.velocity_error_mps,
+                  seeded.reference_velocity_mps - sign * 500.0 * Config::meters_per_step, 1e-12);
+    }
+  }
+}
+
+TEST(RateControllerCoreTest, ReloadClearsPlannerAndPiButPreservesMeasuredVelocity) {
+  ScopedConfigPidRestore restore;
+  set_zeroed_gain_audit_config();
+  ConfigPid::values.velocity_gain_per_s = 1.0;
+  ConfigPid::values.velocity_i_gain_per_s2 = 1.0;
+  ConfigPid::values.planner_max_jerk_mps3 = 1.0;
+  RateControllerHarness h;
+  h.runner().setActualSpeedSps(500.0);
+  h.setJoystick(1.0, 0.0);
+  h.run_steps(40, 1.0 / 400.0);
+  const auto before = h.telemetry().back();
+  ASSERT_TRUE(before.planner_jerk_limited);
+  ASSERT_NE(before.velocity_integral_state_mps_s, 0.0);
+
+  ConfigPid::apply_numeric(ConfigPid::numeric_values());
+  h.run_steps(1, 1.0 / 400.0);  // Between outer-loop updates.
+  const auto& reloaded = h.telemetry().back();
+  EXPECT_TRUE(reloaded.velocity_feedback_valid);
+  EXPECT_DOUBLE_EQ(reloaded.velocity_control_sps, before.velocity_control_sps);
+  EXPECT_DOUBLE_EQ(reloaded.reference_velocity_mps, 0.0);
+  EXPECT_DOUBLE_EQ(reloaded.velocity_feedback_reference_mps, 0.0);
+  EXPECT_DOUBLE_EQ(reloaded.velocity_error_mps, -reloaded.velocity_feedback_estimate_mps);
+  EXPECT_DOUBLE_EQ(reloaded.velocity_integral_state_mps_s, 0.0);
+  EXPECT_DOUBLE_EQ(reloaded.velocity_feedback_acceleration_mps2, 0.0);
+  EXPECT_FALSE(reloaded.planner_jerk_limited);
+  EXPECT_DOUBLE_EQ(reloaded.drive_feedforward_sps, 0.0);
+}
+
 TEST(RateControllerCoreTest, AccelerationRequestIsJerkLimitedAndVelocityDampingBrakes) {
   ScopedConfigPidRestore restore;
   set_zeroed_gain_audit_config();
@@ -1503,162 +1753,55 @@ TEST(RateControllerCoreTest, AccelerationRequestIsJerkLimitedAndVelocityDampingB
   EXPECT_LT(h.telemetry().back().velocity_feedback_acceleration_mps2, 0.0);
 }
 
-TEST(RateControllerCoreTest, AdaptiveComTrimIsDisabledByDefault) {
+TEST(RateControllerCoreTest, FixedTrimIsConstantDuringDriftCommandsAndSaturation) {
   ScopedConfigPidRestore restore;
-  set_zeroed_gain_audit_config();
-  ConfigPid::values.adaptive_com_trim_gain_deg_per_mps_s = 0.01;
-  ConfigPid::values.adaptive_com_trim_limit_deg = 2.0;
-
-  RateControllerHarness h;
-  h.setJoystick(0.0, 0.0);
-  h.runner().setActualSpeedSps(100.0);
-  h.run_steps(800, 1.0 / 400.0);
-  EXPECT_FALSE(h.telemetry().back().adaptive_com_trim_enabled);
-  EXPECT_FALSE(h.telemetry().back().trim_learning_enabled);
-  EXPECT_NEAR(h.telemetry().back().com_trim_deg, 0.0, 1e-9);
-
-  h.runner().setActualSpeedSps(0.0);
-  h.run_steps(8, 1.0 / 400.0);
-  EXPECT_NEAR(h.telemetry().back().com_trim_deg, 0.0, 1e-9);
-}
-
-TEST(RateControllerCoreTest, ComTrimPausesDuringLargeNeutralVelocityExcursions) {
-  ScopedConfigPidRestore restore;
-  set_zeroed_gain_audit_config();
-  ConfigPid::values.adaptive_com_trim_gain_deg_per_mps_s = 0.01;
-  ConfigPid::values.adaptive_com_trim_limit_deg = 4.0;
-
-  const auto learn_trim = [](double measured_velocity_sps) {
+  for (const double sign : {-1.0, 1.0}) {
+    set_zeroed_gain_audit_config();
+    ConfigPid::values.fixed_com_trim_deg = sign * 0.25;
+    ConfigPid::values.adaptive_com_trim_gain_deg_per_mps_s = 4.0;  // Inert v12 field.
+    ConfigPid::values.pitch_gain = 100000.0;
     RateControllerHarness h;
-    h.setJoystick(0.0, 0.0);
-    h.runner().setActualSpeedSps(measured_velocity_sps);
-    h.run_steps(800, 1.0 / 400.0, 6.0 * M_PI / 180.0,
-                20.0 * M_PI / 180.0);
-    return h.telemetry().back().vel_i_term_deg;
-  };
-
-  const double positive_drift_trim = learn_trim(1200.0);
-  const double negative_drift_trim = learn_trim(-1200.0);
-  EXPECT_NEAR(positive_drift_trim, 0.0, 1e-9);
-  EXPECT_NEAR(negative_drift_trim, 0.0, 1e-9);
-}
-
-TEST(RateControllerCoreTest, StationaryComTrimFreezesDuringCommand) {
-  ScopedConfigPidRestore restore;
-  set_zeroed_gain_audit_config();
-  ConfigPid::values.adaptive_com_trim_gain_deg_per_mps_s = 0.01;
-  ConfigPid::values.adaptive_com_trim_limit_deg = 4.0;
-
-  RateControllerHarness h;
-  h.setJoystick(0.0, 0.0);
-  h.runner().setActualSpeedSps(100.0);
-  h.run_steps(800, 1.0 / 400.0);
-  ASSERT_FALSE(h.telemetry().back().adaptive_com_trim_enabled);
-  EXPECT_NEAR(h.telemetry().back().com_trim_deg, 0.0, 1e-9);
-
-  h.setJoystick(1.0, 0.0);
-  h.runner().setActualSpeedSps(0.0);
-  h.run_steps(400, 1.0 / 400.0);
-  EXPECT_FALSE(h.telemetry().back().trim_learning_enabled);
-  EXPECT_NEAR(h.telemetry().back().com_trim_deg, 0.0, 1e-9);
-}
-
-TEST(RateControllerCoreTest, StationaryComTrimFreezesWhileBalanceSaturated) {
-  ScopedConfigPidRestore restore;
-  set_zeroed_gain_audit_config();
-  ConfigPid::values.pitch_gain = 100000.0;
-  ConfigPid::values.adaptive_com_trim_gain_deg_per_mps_s = 0.01;
-  ConfigPid::values.balance_max_sps = 100.0;
-
-  RateControllerHarness h;
-  h.setJoystick(0.0, 0.0);
-  h.runner().setActualSpeedSps(100.0);
-  h.run_steps(800, 1.0 / 400.0, 1.0 * M_PI / 180.0, 0.0);
-
-  EXPECT_NE(h.telemetry().back().controller_saturation_flags & ControllerSaturationBalance, 0u);
-  EXPECT_NEAR(h.telemetry().back().vel_i_term_deg, 0.0, 1e-9);
-}
-
-TEST(RateControllerCoreTest, CurrentBalanceSaturationBlocksTrimOnSameCycle) {
-  ScopedConfigPidRestore restore;
-  set_zeroed_gain_audit_config();
-  ConfigPid::values.pitch_gain = 100000.0;
-  ConfigPid::values.adaptive_com_trim_gain_deg_per_mps_s = 0.01;
-  ConfigPid::values.balance_max_sps = 1500.0;
-
-  RateControllerHarness h;
-  h.setJoystick(0.0, 0.0);
-  h.runner().setActualSpeedSps(100.0);
-  h.run_steps(4, 1.0 / 400.0, -10.0 * M_PI / 180.0, 0.0);
-
-  ASSERT_FALSE(h.telemetry().empty());
-  const auto& telemetry = h.telemetry().back();
-  EXPECT_NE(telemetry.controller_saturation_flags & ControllerSaturationBalance, 0u);
-  EXPECT_NEAR(telemetry.com_trim_deg, 0.0, 1e-9);
-  EXPECT_FALSE(telemetry.trim_learning_enabled);
-  EXPECT_EQ(telemetry.trim_learning_block_reason,
-            ComTrimLearningBlockBalanceSaturation);
-}
-
-TEST(RateControllerCoreTest, ComTrimAcquiresThenFreezesDuringMotionAndReacquiresAtRest) {
-  ScopedConfigPidRestore restore;
-  set_zeroed_gain_audit_config();
-  ConfigPid::values.adaptive_com_trim_gain_deg_per_mps_s = 0.001;
-  ConfigPid::values.adaptive_com_trim_limit_deg = 4.0;
-
-  RateControllerHarness h;
-  h.setJoystick(0.0, 0.0);
-  h.runner().setActualSpeedSps(80.0);
-  h.run_steps(1600, 1.0 / 400.0);
-  ASSERT_FALSE(h.telemetry().empty());
-  EXPECT_FALSE(h.telemetry().back().adaptive_com_trim_enabled);
-  EXPECT_NEAR(h.telemetry().back().com_trim_deg, 0.0, 1e-9);
-
-  h.runner().setActualSpeedSps(500.0);
-  h.run_steps(800, 1.0 / 400.0);
-  ASSERT_FALSE(h.telemetry().empty());
-  const auto& moving = h.telemetry().back();
-  EXPECT_NEAR(moving.com_trim_deg, 0.0, 1e-9);
-  EXPECT_FALSE(moving.trim_learning_enabled);
-
-  h.runner().setActualSpeedSps(0.0);
-  h.run_steps(2000, 1.0 / 400.0);
-  const auto& rested = h.telemetry().back();
-  EXPECT_FALSE(rested.trim_learning_enabled);
-  EXPECT_NEAR(rested.com_trim_deg, 0.0, 1e-9);
-}
-
-TEST(RateControllerCoreTest, AdaptiveComTrimTrustRemainsInactiveWhenDisabled) {
-  ScopedConfigPidRestore restore;
-  set_zeroed_gain_audit_config();
-  ConfigPid::values.adaptive_com_trim_gain_deg_per_mps_s = 0.0;
-
-  RateControllerHarness h;
-  h.setJoystick(0.0, 0.0);
-  constexpr double dt_s = 1.0 / 400.0;
-  constexpr double drift_deg_per_s = 0.10;
-  for (int index = 0; index < 2400; ++index) {
-    const double time_s = static_cast<double>(index + 1) * dt_s;
-    const double pitch_rad = (0.10 + drift_deg_per_s * time_s) * M_PI / 180.0;
-    const auto timestamp_us = static_cast<uint64_t>(std::llround(time_s * 1e6));
-    h.setImu(pitch_rad, drift_deg_per_s * M_PI / 180.0, timestamp_us);
-    h.tick(dt_s, timestamp_us);
+    h.runner().setActualSpeedSps(sign * 100.0);
+    h.run_steps(1600, 1.0 / 400.0);
+    h.setJoystick(sign, 0.0);
+    h.run_steps(100, 1.0 / 400.0, sign * 10.0 * M_PI / 180.0);
+    ASSERT_NE(h.telemetry().back().controller_saturation_flags & ControllerSaturationBalance, 0u);
+    for (const auto& t : h.telemetry()) {
+      EXPECT_DOUBLE_EQ(t.com_trim_deg, sign * 0.25);
+      EXPECT_FALSE(t.adaptive_com_trim_enabled);
+      EXPECT_FALSE(t.trim_learning_enabled);
+      EXPECT_FALSE(t.trim_learning_allowed);
+      EXPECT_FALSE(t.trim_trusted);
+      EXPECT_EQ(t.trim_learning_block_reason, 0u);
+      EXPECT_DOUBLE_EQ(t.trim_quiet_rate_rms_dps, 0.0);
+    }
+    const auto& t = h.telemetry().back();
+    EXPECT_NEAR(t.pitch_sp_deg, t.drive_pitch_target_deg + sign * 0.25, 1e-6);
   }
-  ASSERT_FALSE(h.telemetry().empty());
-  EXPECT_FALSE(h.telemetry().back().trim_trusted);
-
-  h.run_steps(2400, dt_s, (0.10 + drift_deg_per_s * 6.0) * M_PI / 180.0, 0.0);
-  EXPECT_FALSE(h.telemetry().back().trim_trusted);
-  EXPECT_FALSE(h.telemetry().back().trim_learning_enabled);
 }
 
-TEST(RateControllerCoreTest, CommandPitchClampsWithoutWindingComTrim) {
+TEST(RateControllerCoreTest, CombinedMotionAndFixedTrimRespectPitchRail) {
+  ScopedConfigPidRestore restore;
+  for (const double sign : {-1.0, 1.0}) {
+    set_zeroed_gain_audit_config();
+    ConfigPid::values.fixed_com_trim_deg = sign * (Config::max_motion_pitch_setpoint_deg - 1.0);
+    ConfigPid::values.velocity_gain_per_s = 200.0;
+    RateControllerHarness h;
+    h.setJoystick(sign, 0.0);
+    h.runner().setActualSpeedSps(-sign * 4000.0);
+    h.run_steps(100, 1.0 / 400.0);
+    const auto& t = h.telemetry().back();
+    EXPECT_NEAR(t.drive_pitch_target_deg, sign * 4.0, 1e-6);
+    EXPECT_NEAR(t.pitch_sp_deg, sign * Config::max_motion_pitch_setpoint_deg, 1e-6);
+    EXPECT_NE(t.controller_saturation_flags & ControllerSaturationPitch, 0u);
+  }
+}
+
+TEST(RateControllerCoreTest, CommandPitchClampsToMotionLimit) {
   ScopedConfigPidRestore restore;
   set_zeroed_gain_audit_config();
   ConfigPid::values.drive_max_acceleration_mps2 = 1.5;
   ConfigPid::values.velocity_damping_per_s = 200.0;
-  ConfigPid::values.adaptive_com_trim_gain_deg_per_mps_s = 1.0;
-  ConfigPid::values.adaptive_com_trim_limit_deg = 2.0;
 
   RateControllerHarness h;
   h.setJoystick(1.0, 0.0);
@@ -1682,14 +1825,13 @@ TEST(RateControllerCoreTest, StaleImuCommandsZeroAndPreservesComTrim) {
   ScopedConfigPidRestore restore;
   set_zeroed_gain_audit_config();
   ConfigPid::values.pitch_gain = 100000.0;
-  ConfigPid::values.adaptive_com_trim_gain_deg_per_mps_s = 0.01;
+  ConfigPid::values.fixed_com_trim_deg = -0.25;
 
   RateControllerHarness h;
   h.setJoystick(0.0, 0.0);
   h.runner().setActualSpeedSps(100.0);
   h.run_steps(800, 1.0 / 400.0);
-  ASSERT_FALSE(h.telemetry().back().adaptive_com_trim_enabled);
-  EXPECT_NEAR(h.telemetry().back().com_trim_deg, 0.0, 1e-9);
+  ASSERT_DOUBLE_EQ(h.telemetry().back().com_trim_deg, -0.25);
   h.tick(1.0 / 400.0, 3'000'000);
 
   EXPECT_NEAR(h.runner().lastLeft(), 0.0, 1e-6);
@@ -1699,31 +1841,30 @@ TEST(RateControllerCoreTest, StaleImuCommandsZeroAndPreservesComTrim) {
   h.setJoystick(0.0, 0.0);
   h.setImu(0.0, 0.0, 3'002'500);
   h.tick(1.0 / 400.0, 3'002'500);
-  EXPECT_NEAR(h.telemetry().back().com_trim_deg, 0.0, 1e-9);
+  EXPECT_DOUBLE_EQ(h.telemetry().back().com_trim_deg, -0.25);
 }
 
 TEST(RateControllerCoreTest, FalloverResetPreservesComTrimUntilRearm) {
   ScopedConfigPidRestore restore;
   set_zeroed_gain_audit_config();
-  ConfigPid::values.adaptive_com_trim_gain_deg_per_mps_s = 0.01;
+  ConfigPid::values.fixed_com_trim_deg = -0.25;
 
   RateControllerHarness h;
   h.setJoystick(0.0, 0.0);
   h.runner().setActualSpeedSps(100.0);
   h.run_steps(800, 1.0 / 400.0);
-  ASSERT_FALSE(h.telemetry().back().adaptive_com_trim_enabled);
-  EXPECT_NEAR(h.telemetry().back().com_trim_deg, 0.0, 1e-9);
+  ASSERT_DOUBLE_EQ(h.telemetry().back().com_trim_deg, -0.25);
 
   h.setImu(55.0 * M_PI / 180.0, 0.0, 2'002'500);
   h.tick(1.0 / 400.0, 2'002'500);
   EXPECT_NE(h.telemetry().back().controller_fault_flags & ControllerFaultFallover, 0u);
-  EXPECT_NEAR(h.telemetry().back().com_trim_deg, 0.0, 1e-9);
+  EXPECT_DOUBLE_EQ(h.telemetry().back().com_trim_deg, -0.25);
 
   h.runner().setActualSpeedSps(0.0);
   h.setImu(0.0, 0.0, 2'005'000);
   h.tick(1.0 / 400.0, 2'005'000);
   EXPECT_EQ(h.telemetry().back().controller_fault_flags & ControllerFaultFallover, 0u);
-  EXPECT_NEAR(h.telemetry().back().com_trim_deg, 0.0, 1e-9);
+  EXPECT_DOUBLE_EQ(h.telemetry().back().com_trim_deg, -0.25);
 }
 
 TEST(RateControllerCoreTest, FutureImuBeyondClockToleranceCommandsZero) {

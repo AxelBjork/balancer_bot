@@ -69,6 +69,15 @@ pytest --build
 
 This configures and builds the host targets, runs CTest, and runs the Python SIL and simulator tests.
 
+Run the [electrical performance benchmark](doc/testing/strategy.md#electrical-performance-benchmark)
+to measure signed speed, braking and momentum recovery with the offline profile.
+Choose a fresh output directory.
+
+```bash
+python3 tools/benchmark_simulator.py --suite acceptance --strict \
+  --pid tests/data/stepper_authority_pid.conf --output build/benchmark/run-01
+```
+
 After that build, the main local executable is the simulator:
 
 ```bash
