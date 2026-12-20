@@ -11,11 +11,16 @@ namespace {
 using Settings = ImuPitchEstimator::Settings;
 using TimePoint = ImuPitchEstimator::TimePoint;
 
-// Locked inner-loop vibration rejection.  This is deliberately an IMU
-// implementation detail rather than a live PID/configuration parameter: the
+// Locked inner-loop vibration rejection. These are deliberately IMU
+// implementation details rather than live PID/configuration parameters: the
 // controller should always receive the same conditioned pitch-rate signal.
-constexpr double kProductionGyroNotchHz = 29.0;
-constexpr double kProductionGyroNotchBandwidthHz = 10.0;
+constexpr std::array<ImuPitchEstimator::Settings::GyroNotch, 2>
+    kProductionGyroNotches{{
+        {.center_hz = Config::imu_gyro_notch_1_center_hz,
+         .bandwidth_hz = Config::imu_gyro_notch_1_bandwidth_hz},
+        {.center_hz = Config::imu_gyro_notch_2_center_hz,
+         .bandwidth_hz = Config::imu_gyro_notch_2_bandwidth_hz},
+    }};
 
 double seconds_between(TimePoint newer, TimePoint older) {
   return std::chrono::duration<double>(newer - older).count();
@@ -28,7 +33,6 @@ bool valid_cutoff(double cutoff_hz, double sample_hz) {
 void validate_settings(const Settings& settings) {
   if (!std::isfinite(settings.sample_hz) || settings.sample_hz <= 0.0 ||
       !valid_cutoff(settings.accel_lpf_hz, settings.sample_hz) ||
-      !valid_cutoff(settings.gyro_lpf_hz, settings.sample_hz) ||
       !valid_cutoff(settings.gyro_derivative_lpf_hz, settings.sample_hz) ||
       !valid_cutoff(settings.attitude_correction_hz, settings.sample_hz) ||
       !std::isfinite(settings.gravity_innovation_limit_rad) ||
@@ -44,14 +48,14 @@ void validate_settings(const Settings& settings) {
     throw std::invalid_argument("invalid IMU pitch estimator settings");
   }
 
-  const bool notch_disabled =
-      settings.gyro_notch_hz == 0.0 && settings.gyro_notch_bandwidth_hz == 0.0;
-  const bool notch_valid =
-      valid_cutoff(settings.gyro_notch_hz, settings.sample_hz) &&
-      std::isfinite(settings.gyro_notch_bandwidth_hz) &&
-      settings.gyro_notch_bandwidth_hz > 0.0;
-  if (!notch_disabled && !notch_valid) {
-    throw std::invalid_argument("invalid IMU gyro notch settings");
+  for (const auto& notch : settings.gyro_notches) {
+    const bool notch_disabled = notch.center_hz == 0.0 && notch.bandwidth_hz == 0.0;
+    const bool notch_valid =
+        valid_cutoff(notch.center_hz, settings.sample_hz) &&
+        std::isfinite(notch.bandwidth_hz) && notch.bandwidth_hz > 0.0;
+    if (!notch_disabled && !notch_valid) {
+      throw std::invalid_argument("invalid IMU gyro notch settings");
+    }
   }
 }
 
@@ -97,12 +101,10 @@ ImuPitchEstimator::Settings ImuPitchEstimator::Settings::production() {
   return Settings{
       .sample_hz = Config::sampling_hz,
       .accel_lpf_hz = Config::imu_accel_lpf_hz,
-      .gyro_lpf_hz = Config::imu_gyro_lpf_hz,
       .gyro_derivative_lpf_hz = Config::imu_gyro_derivative_lpf_hz,
       .attitude_correction_hz = Config::imu_attitude_correction_hz,
       .gravity_innovation_limit_rad = Config::imu_gravity_innovation_limit_rad,
-      .gyro_notch_hz = kProductionGyroNotchHz,
-      .gyro_notch_bandwidth_hz = kProductionGyroNotchBandwidthHz,
+      .gyro_notches = kProductionGyroNotches,
       .max_sample_gap_periods = Config::imu_max_sample_gap_periods,
       .imu_height_m = Config::imu_height_m,
       .specific_force_min_mps2 = Config::imu_specific_force_min_mps2,
@@ -120,23 +122,26 @@ ImuPitchEstimator::ImuPitchEstimator(Settings settings)
                    static_cast<float>(settings.accel_lpf_hz)),
       accel_z_lpf_(static_cast<float>(settings.sample_hz),
                    static_cast<float>(settings.accel_lpf_hz)),
-      gyro_y_lpf_(static_cast<float>(settings.sample_hz),
-                  static_cast<float>(settings.gyro_lpf_hz)) {
+      gyro_derivative_time_constant_s_(static_cast<float>(
+          1.0 / (2.0 * M_PI * settings.gyro_derivative_lpf_hz))) {
   validate_settings(settings_);
-  if (settings_.gyro_notch_hz > 0.0) {
-    const bool configured = gyro_y_notch_.setParameters(
-        static_cast<float>(settings_.sample_hz),
-        static_cast<float>(settings_.gyro_notch_hz),
-        static_cast<float>(settings_.gyro_notch_bandwidth_hz));
-    if (!configured) {
-      throw std::invalid_argument("failed to configure IMU gyro notch");
+  for (std::size_t index = 0; index < settings_.gyro_notches.size(); ++index) {
+    const auto& notch = settings_.gyro_notches[index];
+    if (notch.center_hz > 0.0) {
+      const bool configured = gyro_y_notches_[index].setParameters(
+          static_cast<float>(settings_.sample_hz),
+          static_cast<float>(notch.center_hz),
+          static_cast<float>(notch.bandwidth_hz));
+      if (!configured) {
+        throw std::invalid_argument("failed to configure IMU gyro notch");
+      }
+    } else {
+      gyro_y_notches_[index].disable();
     }
-  } else {
-    gyro_y_notch_.disable();
   }
   gyro_y_derivative_.setParameters(
       static_cast<float>(1.0 / settings_.sample_hz),
-      static_cast<float>(1.0 / (2.0 * M_PI * settings_.gyro_derivative_lpf_hz)));
+      gyro_derivative_time_constant_s_);
 }
 
 ImuPitchEstimate ImuPitchEstimator::push_sample(const Acc3& acc, const Gyr3& gyr,
@@ -174,11 +179,12 @@ ImuPitchEstimate ImuPitchEstimator::push_sample(const Acc3& acc, const Gyr3& gyr
 
   const double filtered_acc_x = accel_x_lpf_.apply(acc_x);
   const double filtered_acc_z = accel_z_lpf_.apply(acc_z);
-  const float notched_gyro_y = gyro_y_notch_.apply(gyro_y);
-  const double filtered_gyro_y = gyro_y_lpf_.apply(notched_gyro_y);
+  const float lower_notched_gyro_y = gyro_y_notches_[0].apply(gyro_y);
+  const float notched_gyro_y = gyro_y_notches_[1].apply(lower_notched_gyro_y);
+  const double filtered_gyro_y = notched_gyro_y;
   gyro_y_derivative_.setParameters(
       static_cast<float>(dt_s),
-      static_cast<float>(1.0 / (2.0 * M_PI * settings_.gyro_derivative_lpf_hz)));
+      gyro_derivative_time_constant_s_);
   const double filtered_gyro_accel =
       gyro_y_derivative_.update(static_cast<float>(filtered_gyro_y));
   last_timestamp_ = ts;
@@ -206,7 +212,8 @@ void ImuPitchEstimator::reset() {
   initialized_ = false;
   last_timestamp_ = {};
   pitch_rad_ = 0.0;
-  gyro_y_notch_.reset();
+  gyro_y_notches_[0].reset();
+  gyro_y_notches_[1].reset();
   gyro_y_derivative_.reset(0.0f);
 }
 
@@ -238,13 +245,14 @@ ImuPitchEstimate ImuPitchEstimator::seed(const Acc3& acc, const Gyr3& gyr,
 
   const double filtered_acc_x = accel_x_lpf_.reset(acc_x);
   const double filtered_acc_z = accel_z_lpf_.reset(acc_z);
-  gyro_y_notch_.reset(gyro_y);
-  const double filtered_gyro_y = gyro_y_lpf_.reset(gyro_y);
+  gyro_y_notches_[0].reset(gyro_y);
+  gyro_y_notches_[1].reset(gyro_y);
+  const float filtered_gyro_y = gyro_y;
   gyro_y_derivative_.setParameters(
       static_cast<float>(1.0 / settings_.sample_hz),
-      static_cast<float>(1.0 / (2.0 * M_PI * settings_.gyro_derivative_lpf_hz)));
+      gyro_derivative_time_constant_s_);
   gyro_y_derivative_.reset(0.0f);
-  (void)gyro_y_derivative_.update(static_cast<float>(filtered_gyro_y));
+  (void)gyro_y_derivative_.update(filtered_gyro_y);
   initialized_ = true;
   last_timestamp_ = ts;
 

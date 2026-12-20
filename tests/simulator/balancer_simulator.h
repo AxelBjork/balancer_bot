@@ -8,109 +8,8 @@
 
 #include "messages/balancer_msgs.h"
 #include "services/main/config.h"
+#include "simulator/simulator_config.h"
 #include "simulator/stepper_phase_actuator.h"
-
-enum class PhysicsProfile {
-  // Existing wire values remain stable: simplified=0, realistic=1,
-  // actuator_stress=2. New offline-only references follow them.
-  Simplified = 0,
-  Realistic = 1,
-  // Realistic with the deliberately conservative aggregate actuator lag used
-  // for robustness experiments. This is not the nominal motor time constant.
-  ActuatorStress = 2,
-  // Direct applied-force references bypass the phase-position model. They are
-  // controller-architecture fixtures, not hardware-calibrated motor models.
-  // Numeric value 3 is retained from the former IdealForce profile so old
-  // simulator requests remain wire-compatible.
-  DirectActuator = 3,
-  // Source/config compatibility alias. New code and reports should use
-  // DirectActuator; this is intentionally not a separate profile value.
-  IdealForce = DirectActuator,
-  // Wire values 4 and 5 are retained only so old simulator requests can be
-  // rejected/migrated without renumbering the message field.  They no longer
-  // select active actuator implementations.
-  RetiredSimpleForce = 4,
-  RetiredNoSlipActuator = 5,
-  // First-stage magnetic-field/rotor phase model. It uses the authoritative
-  // production 1/32 kinematics and ideal current tracking; electrical
-  // dynamics are deferred.
-  StepperPhase = 6,
-  // First electrical/driver-stage StepperPhase model. It retains the same
-  // mechanical topology but bounds current evolution with motor R/L,
-  // back-EMF, and bus voltage.
-  StepperPhaseElectrical = 7,
-};
-
-struct SimulatorPhysics {
-  // Aggregate zero-speed tangential force from both motors at the wheel rim
-  // for the legacy force-based profiles. StepperPhase profiles use their
-  // actuator torque/current parameters instead.
-  double max_force_n = 22.5;
-  double no_load_speed_mps = 1.2;
-  double traction_coefficient = 1.0;
-  double motor_velocity_damping = 8.0;
-  // Linear viscous damping on chassis translation: generalized force
-  // F_cart = -cart_damping * x_dot, in N*s/m. It is not wheel, rotor, or
-  // relative motor damping; the coupled mass matrix propagates this force
-  // into pitch acceleration as appropriate.
-  double cart_damping = 1.0;
-  double pitch_damping = 0.02;
-  // Gravity is configurable for conservative/passivity fixtures.  Production
-  // profiles leave this at standard terrestrial gravity.
-  double gravity_mps2 = 9.81;
-  double motor_tau_s = 0.008;
-  double phase_error_limit_steps = 16.0;
-  double tire_stiffness_n_per_m = 3000.0;
-  double tire_damping_n_s_per_m = 12.0;
-  double wheel_equivalent_mass_kg = 0.10;
-  bool direct_force = false;
-  double direct_force_per_sps = 0.0;
-  // Optional realization terms used only by retained legacy force-based
-  // diagnostic profiles. They are not interpreted by StepperPhase.
-  double command_delay_s = 0.0;
-  bool speed_dependent_force_limit = false;
-  bool force_from_velocity_error = false;
-  // The actuator owns STEP/magnetic-field/rotor phase state. The other fields
-  // retain their historical meanings for the remaining profiles.
-  bool stepper_phase = false;
-  // Simulator-only localization fixture: advance the magnetic field from the
-  // requested SPS continuously instead of consuming discrete STEP edges.
-  // Mechanical torque, phase, and rigid-body equations are unchanged.
-  bool stepper_phase_continuous_field = false;
-  bool stepper_phase_electrical = false;
-  // Total rigidly attached wheel/hub/rotor inertia per motor side.  This is
-  // absolute wheel/rotor inertia: it contributes to xdot/r, not to the
-  // rotor/stator-relative phase coordinate x/r - pitch.
-  double stepper_rotating_inertia_kg_m2_per_motor = 0.0;
-  // Motor-relative actuator-loss damping. The maintained electrical profile
-  // uses the provisional midpoint derived from the optical ringdown; the
-  // ideal-current diagnostic profile keeps this at zero.
-  double stepper_motor_relative_damping_nm_s_per_rad = 0.0;
-  // Electrical-profile diagnostics only. These are configurable so actuator
-  // sensitivity tests do not need a second simulator implementation.
-  double stepper_current_limit_a = 1.065;
-  double stepper_bus_voltage_v = 11.1;
-  // Maximum continuous physical integration interval.  Zero preserves the
-  // historical single-call behavior for legacy profiles; StepperPhase
-  // profiles set this explicitly so their approximately 93 Hz phase mode is
-  // resolved independently of the 400 Hz controller clock.
-  double max_physical_integration_step_s = 0.0;
-};
-
-struct SimulatorConfig {
-  double com_angle_offset_rad = 0.001;
-  double initial_pitch_deg = 2.0;
-  double initial_pitch_rate_dps = 0.0;
-  double initial_velocity_mps = 0.0;
-  PhysicsProfile physics_profile = PhysicsProfile::Realistic;
-  std::optional<SimulatorPhysics> physics_override;
-  double total_mass_scale = 1.0;
-  double pitch_inertia_scale = 1.0;
-  // Offline robustness knob for the measured first mass moment H. The default
-  // preserves the current nominal plant exactly.
-  double first_mass_moment_scale = 1.0;
-  double imu_height_m = 0.070;
-};
 
 class BalancerSimulator {
  public:
@@ -171,6 +70,41 @@ class BalancerSimulator {
     double stepper_motor_relative_velocity_right_rad_s = 0.0;
     double stepper_actual_wheel_velocity_mps = 0.0;
     double stepper_chassis_velocity_mps = 0.0;
+    // Electrical-profile contact/ground diagnostics.  The legacy wheel field
+    // above remains for compatibility; these fields make the independent
+    // wheel, chassis, and slip velocities explicit.
+    double stepper_wheel_surface_velocity_mps = 0.0;
+    double stepper_wheel_angle_left_rad = 0.0;
+    double stepper_wheel_angle_right_rad = 0.0;
+    double stepper_wheel_angular_velocity_left_rad_s = 0.0;
+    double stepper_wheel_angular_velocity_right_rad_s = 0.0;
+    double stepper_chassis_ground_velocity_mps = 0.0;
+    double stepper_slip_velocity_mps = 0.0;
+    double stepper_accumulated_slip_distance_m = 0.0;
+    double stepper_wheel_acceleration_mps2 = 0.0;
+    double stepper_requested_contact_force_n = 0.0;
+    double stepper_actual_contact_force_n = 0.0;
+    double stepper_traction_limit_n = 0.0;
+    double stepper_traction_utilization = 0.0;
+    double stepper_requested_contact_force_left_n = 0.0;
+    double stepper_requested_contact_force_right_n = 0.0;
+    double stepper_actual_contact_force_left_n = 0.0;
+    double stepper_actual_contact_force_right_n = 0.0;
+    double stepper_traction_limit_left_n = 0.0;
+    double stepper_traction_limit_right_n = 0.0;
+    bool stepper_traction_saturated = false;
+    bool stepper_contact_sticking = false;
+    bool stepper_static_contact_active = false;
+    double stepper_unwrapped_electrical_phase_error_left_rad = 0.0;
+    double stepper_unwrapped_electrical_phase_error_right_rad = 0.0;
+    double stepper_field_rotor_relative_velocity_left_rad_s = 0.0;
+    double stepper_field_rotor_relative_velocity_right_rad_s = 0.0;
+    double stepper_electrical_cycle_index_left = 0.0;
+    double stepper_electrical_cycle_index_right = 0.0;
+    double stepper_accumulated_electrical_cycle_slips_left = 0.0;
+    double stepper_accumulated_electrical_cycle_slips_right = 0.0;
+    bool stepper_electrical_cycle_slipped_left = false;
+    bool stepper_electrical_cycle_slipped_right = false;
     // StepperPhaseElectrical-only diagnostics.
     double stepper_current_ref_a_left = 0.0;
     double stepper_current_ref_b_left = 0.0;
@@ -198,6 +132,11 @@ class BalancerSimulator {
     double stepper_magnetic_energy_right_j = 0.0;
     bool stepper_voltage_saturated_left = false;
     bool stepper_voltage_saturated_right = false;
+    // Simulator-only brace diagnostics.  These are zero/inactive unless the
+    // physical brace fixture is enabled and contacted.
+    bool brace_contact_active = false;
+    double brace_penetration_rad = 0.0;
+    double brace_torque_nm = 0.0;
   };
 
   struct LinearizedUprightModel {
@@ -232,6 +171,9 @@ class BalancerSimulator {
                                              double right_angle_rad);
   void set_external_force_n(double force_n);
   void set_external_com_bias_rad(double com_bias_rad);
+  // Test-only placement used to model a robot already resting against the
+  // brace.  No controller assistance or estimator state is changed.
+  void place_on_brace_for_test(double pitch_deg);
   void step(double dt_s);
   ipc::ImuRawPayload make_raw_imu_payload(uint64_t sim_time_us) const;
 
@@ -263,19 +205,29 @@ class BalancerSimulator {
   static SimulatorPhysics physics_for_profile(PhysicsProfile profile);
   static std::string_view profile_name(PhysicsProfile profile);
   static StepperMassMatrix stepper_mass_matrix(
-      const SimulatorPhysics& physics, double pitch_rad, double total_mass_scale = 1.0,
-      double first_mass_moment_scale = 1.0, double pitch_inertia_scale = 1.0);
+      const SimulatorPhysics& physics, double pitch_rad, SimulatorMassScale scale = {});
   static LinearizedUprightModel linearized_upright_model(const SimulatorPhysics& physics);
   static std::array<double, 4> overdamped_candidate_poles(const SimulatorPhysics& physics);
 
  private:
   void step_once(double dt_s);
+  void step_stepper_electrical_once(double dt_s, double commanded_left_steps,
+                                    double commanded_right_steps,
+                                    double field_velocity_left_mps,
+                                    double field_velocity_right_mps);
+  struct MassProperties {
+    explicit MassProperties(SimulatorMassScale scale);
+    double total_mass_kg;
+    double first_mass_moment_kg_m;
+    double pitch_inertia_kg_m2;
+  };
+
   static StepperMassMatrix stepper_mass_matrix_with_cosine(
-      const SimulatorPhysics& physics, double cos_pitch, double total_mass_scale,
-      double first_mass_moment_scale, double pitch_inertia_scale);
+      const SimulatorPhysics& physics, double cos_pitch, const MassProperties& mass);
 
   Config cfg_;
-  SimulatorPhysics physics_{};
+  SimulatorPhysics physics_;
+  MassProperties mass_;
   State state_{};
   double left_target_sps_{0.0};
   double right_target_sps_{0.0};
@@ -290,6 +242,18 @@ class BalancerSimulator {
   std::deque<DelayedCommand> command_history_;
   double wheel_position_m_{0.0};
   double wheel_velocity_mps_{0.0};
+  // Each rotor has its own mechanical motion and electrical synchronization
+  // history. Absolute rim speed is relative_velocity_mps + r * pitch_rate.
+  struct WheelState {
+    double relative_velocity_mps = 0.0;
+    std::optional<std::int64_t> cycle;
+    std::uint64_t slips = 0;
+
+    void observe_phase(double unwrapped_error_rad);
+  };
+  WheelState left_wheel_;
+  WheelState right_wheel_;
+  double accumulated_slip_distance_m_{0.0};
   double emitted_steps_avg_{0.0};
   double emitted_left_steps_{0.0};
   double emitted_right_steps_{0.0};

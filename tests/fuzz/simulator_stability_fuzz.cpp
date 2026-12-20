@@ -43,21 +43,18 @@ void decode_base_scenario(const fuzz::FuzzSimulatorScenarioV1& wire, SimulatorSc
     scenario.name = "stability_fuzz_transfer_" + scenario.name;
   } else {
     scenario.name = "stability_fuzz_custom";
-    scenario.physics_profile = PhysicsProfile::Realistic;
+    scenario.plant.profile = PhysicsProfile::Realistic;
   }
   scenario.duration_s = clamp_finite(wire.duration_s, 0.25f, 4.0f, 1.0f);
-  scenario.initial_pitch_deg = clamp_finite(wire.initial_pitch_deg, -20.0f, 20.0f, 0.0f);
-  scenario.com_angle_offset_rad = clamp_finite(wire.com_angle_offset_rad, -0.02f, 0.02f, 0.0f);
-  if (!scenario.physics_override.has_value()) {
-    scenario.physics_override = BalancerSimulator::physics_for_profile(scenario.physics_profile);
-  }
-  scenario.physics_override->traction_coefficient *=
+  scenario.plant.initial.pitch_deg = clamp_finite(wire.initial_pitch_deg, -20.0f, 20.0f, 0.0f);
+  scenario.plant.com_angle_offset_rad = clamp_finite(wire.com_angle_offset_rad, -0.02f, 0.02f, 0.0f);
+  scenario.plant.edit_physics().contact.traction_coefficient *=
       static_cast<double>(clamp_finite(wire.traction_coefficient, 0.3f, 1.5f, 1.0f));
-  scenario.imu_pitch_lag_s = clamp_finite(wire.imu_pitch_lag_s, 0.0f, 0.04f, 0.0f);
+  scenario.imu.transport_delay_s = clamp_finite(wire.imu_pitch_lag_s, 0.0f, 0.04f, 0.0f);
 
   const std::size_t disturbance_count =
       std::min<std::size_t>(wire.disturbance_count, fuzz::kMaxFuzzDisturbances);
-  scenario.disturbances.reserve(disturbance_count);
+  scenario.inputs.disturbances.reserve(disturbance_count);
   for (std::size_t idx = 0; idx < disturbance_count; ++idx) {
     const auto& disturbance = wire.disturbances[idx];
     SimulatorDisturbance sanitized{};
@@ -72,7 +69,7 @@ void decode_base_scenario(const fuzz::FuzzSimulatorScenarioV1& wire, SimulatorSc
         clamp_finite(disturbance.force_n_end, -3.0f, 3.0f, static_cast<float>(sanitized.force_n));
     sanitized.com_bias_rad_end = clamp_finite(disturbance.com_bias_rad_end, -0.03f, 0.03f,
                                               static_cast<float>(sanitized.com_bias_rad));
-    scenario.disturbances.push_back(sanitized);
+    scenario.inputs.disturbances.push_back(sanitized);
   }
 }
 
@@ -82,7 +79,7 @@ SimulatorScenario decode_stability_scenario(const fuzz::FuzzSimulatorScenarioV2&
 
   const std::size_t joy_count =
       std::min<std::size_t>(wire.joy_segment_count, fuzz::kMaxFuzzJoySegments);
-  scenario.joy_segments.reserve(joy_count);
+  scenario.inputs.joy_segments.reserve(joy_count);
   for (std::size_t idx = 0; idx < joy_count; ++idx) {
     const auto& segment = wire.joy_segments[idx];
     SimulatorJoySegment sanitized{};
@@ -96,7 +93,7 @@ SimulatorScenario decode_stability_scenario(const fuzz::FuzzSimulatorScenarioV2&
         clamp_finite(segment.forward_end, -1.0f, 1.0f, static_cast<float>(sanitized.forward));
     sanitized.turn_end =
         clamp_finite(segment.turn_end, -1.0f, 1.0f, static_cast<float>(sanitized.turn));
-    scenario.joy_segments.push_back(sanitized);
+    scenario.inputs.joy_segments.push_back(sanitized);
   }
 
   return scenario;

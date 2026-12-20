@@ -9,7 +9,7 @@ struct AxisCfg {
 
 struct Config {
   // ========= General =========
-  static constexpr int run_seconds = 120;
+  static constexpr int run_seconds = 240;
   // Measured wheel geometry and verified driver configuration. Keep this as
   // the single source for production SPS<->distance conversion and the
   // simulator's physical actuator profiles.
@@ -23,13 +23,10 @@ struct Config {
       static_cast<double>(commanded_steps_per_rev);
   static constexpr double meters_per_step =
       2.0 * M_PI * wheel_radius_m / steps_per_rev;
-  // Internal scheduler/controller implementation rail.  The checked-in
-  // controller configurations continue to use balance_max_sps=16000 while
-  // simulator experiments can explore the electrical plant above that
-  // nominal balance ceiling without changing the pulse/event representation.
+  // Internal pulse scheduler ceiling. The controller's balance_max_sps
+  // allocation and the electrical synchronization limit are separate.
   static constexpr double max_step_rate_sps = 64000.0;
-  // The checked-in v12 configs deliberately retain this lower balance limit;
-  // it is the fixed comparison surface for controller tuning.
+  // Historical comparison surface for tuning. The active limit comes from the PID file.
   static constexpr double nominal_balance_max_sps = 16000.0;
 
   // ========= IMU =========
@@ -38,10 +35,18 @@ struct Config {
   static constexpr AxisCfg gyro_cfg = {.x = 0, .y = 2, .z = 1, .invert_x = true, .invert_z = true};
 
   static constexpr double g0 = 9.81;
-  // PX4-style signal conditioning followed by bounded gyro/gravity pitch.
+  // The IMU's gyro LPF1 is configured in the ISM330 itself. The software rate
+  // path retains only the measured structural notches.
   // No mounting, gyro-bias, gravity-recovery, or COM correction is learned.
   static constexpr double imu_accel_lpf_hz = 15.0;
-  static constexpr double imu_gyro_lpf_hz = 30.0;
+  static constexpr double imu_gyro_lpf1_bandwidth_hz = 140.0;
+  static constexpr int imu_gyro_lpf1_ftype = 0b010;
+  // Fixed hardware-mode rejection. These are compiled production constants,
+  // not PID-file or runtime estimator parameters.
+  static constexpr double imu_gyro_notch_1_center_hz = 26.9;
+  static constexpr double imu_gyro_notch_1_bandwidth_hz = 14.0;
+  static constexpr double imu_gyro_notch_2_center_hz = 33.4;
+  static constexpr double imu_gyro_notch_2_bandwidth_hz = 32.0;
   static constexpr double imu_gyro_derivative_lpf_hz = 10.0;
   // Gravity anchors DC pitch while the gyro carries short-term motion.
   static constexpr double imu_attitude_correction_hz = 0.5;
@@ -61,13 +66,31 @@ struct Config {
   // Pulse frequency can change much faster than the wheel itself; the phase-
   // error/missed-step plant supplies the physical acceleration limit.
   static constexpr double motor_slew_sps_per_s = 200000.0;
+  // High field-speed requests may briefly spend a bounded actuator-only slew
+  // budget. At 400 Hz, 250 SPS of credit permits one 300 kSPS/s update before
+  // returning to the sustainable envelope. Credit is used
+  // only for same-direction magnitude growth above 32 kSPS and recovers only
+  // while the requested command is already reachable at the sustainable rate.
+  static constexpr double motor_burst_slew_sps_per_s = 350000.0;
+  static constexpr double motor_slew_burst_credit_sps = 250.0;
+  static constexpr double motor_slew_burst_min_target_sps = 32000.0;
+  static constexpr double motor_slew_burst_recovery_sps_per_s = 3000.0;
+  // Same-direction field acceleration tapers above 20 kSPS as back-EMF uses
+  // more of the available bus voltage. Same-direction magnitude braking in
+  // this high-field interval gets a separate bounded allowance; a direction
+  // reversal still uses the sustainable envelope and must pass through zero.
+  static constexpr double motor_slew_taper_start_sps = 20000.0;
+  static constexpr double motor_slew_taper_end_sps = 48000.0;
+  static constexpr double motor_slew_at_taper_end_sps_per_s = 50000.0;
+  static constexpr double motor_high_field_braking_slew_sps_per_s = 350000.0;
 
-  // Motion authority is deliberately separate from fall protection. The
-  // outer loop may request up to this setpoint, while the controller keeps a
-  // margin before the no-command fallover disarm threshold below.
+  // Motion authority is deliberately separate from fall protection.
   static constexpr double max_motion_pitch_setpoint_deg = 45.0;
-  static constexpr double fallover_margin_deg = 5.0;
-  static constexpr double max_tilt_rad = 25.0 * (M_PI / 180.0);
+  static constexpr double max_tilt_deg = 25.0;
+  static constexpr double max_tilt_rad = max_tilt_deg * (M_PI / 180.0);
+  // Explicit no-command fallover shutdown boundary. Motion setpoint and
+  // fallover protection are intentionally separate safety concepts.
+  static constexpr double fallover_shutdown_deg = 40.0;
 
   static constexpr int command_hz = 100;
   static constexpr int kPrintEvery = 100;
@@ -89,12 +112,19 @@ static_assert(Config::nominal_balance_max_sps > 0.0 &&
               Config::nominal_balance_max_sps < Config::max_step_rate_sps);
 static_assert(Config::max_motion_pitch_setpoint_deg > 0.0 &&
               Config::max_motion_pitch_setpoint_deg < 90.0);
-static_assert(Config::fallover_margin_deg > 0.0);
+static_assert(Config::fallover_shutdown_deg > Config::max_tilt_deg);
 static_assert(Config::wheel_diam_m == 0.0824);
 static_assert(Config::imu_accel_lpf_hz > 0.0 &&
               Config::imu_accel_lpf_hz < Config::sampling_hz / 2.0);
-static_assert(Config::imu_gyro_lpf_hz > 0.0 &&
-              Config::imu_gyro_lpf_hz < Config::sampling_hz / 2.0);
+static_assert(Config::imu_gyro_lpf1_bandwidth_hz > 0.0 &&
+              Config::imu_gyro_lpf1_bandwidth_hz < Config::sampling_hz / 2.0);
+static_assert(Config::imu_gyro_lpf1_ftype == 0b010);
+static_assert(Config::imu_gyro_notch_1_center_hz > 0.0 &&
+              Config::imu_gyro_notch_1_center_hz < Config::sampling_hz / 2.0 &&
+              Config::imu_gyro_notch_1_bandwidth_hz > 0.0);
+static_assert(Config::imu_gyro_notch_2_center_hz > 0.0 &&
+              Config::imu_gyro_notch_2_center_hz < Config::sampling_hz / 2.0 &&
+              Config::imu_gyro_notch_2_bandwidth_hz > 0.0);
 static_assert(Config::imu_gyro_derivative_lpf_hz > 0.0 &&
               Config::imu_gyro_derivative_lpf_hz < Config::sampling_hz / 2.0);
 static_assert(Config::imu_attitude_correction_hz > 0.0 &&

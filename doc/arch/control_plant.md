@@ -58,6 +58,28 @@ the selected profile provides it, and the selected actuator's applied torque
 or force. It is richer than the compact audit model below; the compact model
 is for signs, poles, and local parameter checks.
 
+## Gravity load and recovery energy
+
+For pitch measured from upright, the gravity moment magnitude about the axle is
+
+$$
+\tau_g(\theta)=Hg\sin\theta.
+$$
+
+Gravity is conservative in this model. The potential-energy increase required
+to move from pitch $\theta$ to upright is
+
+$$
+\Delta U=Hg(1-\cos\theta).
+$$
+
+With the nominal first mass moment and a settled pitch of `67.815 deg`, these
+evaluate to approximately `0.56247 Nm` and `0.37807 J`. The energy is modest,
+but the instantaneous gravity moment remains large near the brace angle. These
+expressions describe only the aggregate rigid body; actuator torque, contact
+force, electrical loss, and simulator fixture behavior belong to their
+respective profile and testing documents.
+
 ## Variables and compact-model assumptions
 
 - $x$, $\dot{x}$, $\ddot{x}$: forward wheel-axle position, velocity, and
@@ -85,7 +107,7 @@ is for signs, poles, and local parameter checks.
 - $a_{raw}$, $a_{cmd}$: shared acceleration request before and after motion
   authority limiting
 - $\theta_{ref}$: requested pitch angle; $\theta_{COM}$: fixed physical COM
-  trim, with optional adaptive learning
+  trim
 - $\theta_f$, $\dot{\theta}_f$, $\ddot{\theta}_f$: filtered pitch, rate, and
   acceleration signals used by the attitude controller
 - $K_{pitch}$, $K_{rate}$, $K_{accel}$: independent state-feedback gains;
@@ -174,6 +196,32 @@ required negative feedback. The acceleration term is optional and remains an
 independent weight; its value is a profile/configuration decision, not a plant
 constant.
 
+### MotorRunner zero-speed and reversal behavior
+
+`MotorRunner` keeps each wheel's logical direction latched separately from
+its nonnegative pulse-rate magnitude. A signed target in the opposite
+direction first slews the magnitude to exactly zero; the slew state never
+crosses through zero in one update. The stepper remains enabled during this
+stationary hold.
+
+After reaching zero, a direction change requires two fresh opposite control
+observations and approximately one accumulated requested physical step. The
+qualification credit uses nominal control periods rather than elapsed wall
+time, so a delayed callback cannot turn scheduler latency into reversal
+authority. A qualified change accounts pulses already emitted from both
+queued wheels, rebuilds the paired wave queue, changes only the required DIR
+pins, and then accelerates from zero.
+
+The fractional pulse accumulator is scheduler state, not motor electrical
+phase. When queued frames are canceled, it is restored to the prefix that
+actually executed so future fractional-rate pulses are neither duplicated nor
+discarded.
+
+The simulator primes its initial DIR from the first nonzero command while no
+step has yet been emitted. This avoids making a zero-time, no-motion fixture
+depend on an arbitrary GPIO startup level; all subsequent direction changes
+use the same reversal qualification and queue-accounting rules as hardware.
+
 ### Completed-step velocity observer
 
 At the outer-loop cadence, common completed motor steps are corrected for
@@ -185,11 +233,12 @@ $$
  +\frac{N_{steps}}{2\pi}\mathrm{wrap}(\Delta\theta).
 $$
 
-The corrected axle velocity passes through the compiled measurement filter
-and then through a separate, configurable velocity-feedback pole. The
-measurement filter describes signal conditioning; the slower pole is an
-outer-loop bandwidth choice and must not be described as the physical
-observer's bandwidth.
+The corrected axle velocity and planned velocity share the same filter coefficients
+with separate histories. The first pole conditions the measurement. The configurable
+second pole sets feedback bandwidth and is bypassed when the cutoffs coincide.
+A counter discontinuity clears both filter histories and the integral while the
+planner continues. A PID reload resets the planner, filtered reference and PI
+state while retaining the measured velocity.
 
 After startup, counter discontinuity, invalid timing, or another observer
 reset, the observer is cleared and marked invalid. Feedback remains zero until
@@ -207,7 +256,7 @@ v_user = normalized_forward_command * drive_max_velocity_mps
 
 The pure planner maintains `v_ref` and `a_ref`. It brakes through zero before
 changing direction, selects acceleration versus deceleration by speed
-magnitude, and derives `a_ref` from the actual state transition:
+magnitude, and derives both values from a kinematically consistent trajectory:
 
 ```text
 active_target = v_user
@@ -216,18 +265,37 @@ if v_ref and v_user have opposite signs:
 
 slowing_down = abs(active_target) < abs(v_ref)
 limit = slowing_down ? max_deceleration : max_acceleration
-v_ref_new = move_toward(v_ref, active_target, limit * dt)
-a_ref = (v_ref_new - v_ref) / dt
+v_ref_new = jerk_limited_step(v_ref, a_ref, active_target, limit, jerk, dt)
+a_ref = acceleration_at(v_ref_new)
 ```
 
-The planner never overshoots its active target. An optional jerk limit smooths
-the acceleration transition; it does not change the velocity-reference
-semantics.
+At a fixed cadence the planner ramps acceleration back to zero as it reaches a
+held target. It integrates successive acceleration samples with the trapezoid
+rule. In the direction of the target, let `h = max_jerk * dt`, let `a` be the
+current signed acceleration and let `b` be the proposed next acceleration.
+The speed change needed to bring that acceleration to zero is
+`dt * (a/2 + b + max(b-h,0) + max(b-2h,0) + ...)`. The planner inverts
+this sum once per tick to bound `b`. This handles a final partial jerk step
+without searching candidate durations. If a changed command moves the target
+inside the minimum stopping distance, the reference can pass it while
+acceleration unwinds at the jerk limit.
+
+For the velocity-feedback error, the planner reference is
+passed through the same measurement and control poles as the measured
+completed-step velocity:
+
+```text
+v_feedback_reference = velocity_control_filter(measurement_filter(v_ref))
+e_v = v_feedback_reference - v_feedback
+```
+
+The raw planner `v_ref` and transition acceleration remain available for
+feedforward and diagnostics.
 
 Velocity feedback and motion authority share one acceleration budget:
 
 $$
-e_v=v_{ref}-v_{feedback},\qquad a_{fb}=K_v e_v
+e_v=v_{feedback,ref}-v_{feedback},\qquad a_{fb}=K_v e_v+a_I
 $$
 
 $$
@@ -244,10 +312,17 @@ $$
 \theta_{target}=\theta_{drive}+\theta_{COM}.
 $$
 
-The optional velocity integral, when enabled by a profile, is bounded and
-anti-windup protected. It is not part of the first-order plant model. Adaptive
-COM learning is likewise a controller feature, not an actuator or plant
-parameter; fixed trim is composed after motion pitch.
+The optional velocity integral is bounded and uses anti-windup. The velocity loop
+adds fixed COM trim after limiting motion pitch. The attitude loop clamps their
+sum to the total pitch limit. With zero fixed trim, the velocity loop alone
+corrects drift from a small physical imbalance.
+
+The v12 configuration and telemetry layouts retain the retired learning fields.
+File loads and runtime overrides require `adaptive_com_trim_enabled = 0`.
+The adaptive gain and limit have no effect. Learning diagnostics, including
+the quiet-rate and block-reason fields, are zero in new telemetry.
+See the [signed offset comparison](../testing/strategy.md#com-trim-comparison)
+for results on the electrical plant.
 
 The outer authority limit applies only to motion demand. It must not lower the
 independent balance recovery clamp. Observer validity gates feedback, while a

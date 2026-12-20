@@ -17,15 +17,26 @@ double signed_limit(double limit, double delta) {
   return 0.0;
 }
 
+// Maximum next acceleration toward the target that can still ramp to zero.
+// Trapezoidal velocity integration spends a half tick of the old acceleration.
+// After that, a proposed acceleration b needs dt * sum(max(b - i*h, 0))
+// of remaining speed change, with h = jerk * dt. Invert that triangular sum
+// on its n-tick segment. This includes the final fractional jerk step.
+double arrival_acceleration(double delta_velocity, double acceleration, double dt,
+                            double acceleration_step) {
+  const double direction = std::copysign(1.0, delta_velocity);
+  const double budget = std::abs(delta_velocity) / dt - 0.5 * direction * acceleration;
+  if (budget <= 0.0) return 0.0;
+  const double ticks = std::max(
+      1.0, std::ceil((std::sqrt(1.0 + 8.0 * budget / acceleration_step) - 1.0) / 2.0));
+  return budget / ticks + 0.5 * acceleration_step * (ticks - 1.0);
+}
+
 }  // namespace
 
 void VelocityReferencePlanner::reset(double reference_velocity_mps) {
-  state_.user_velocity_mps = reference_velocity_mps;
-  state_.reference_velocity_mps = reference_velocity_mps;
-  state_.reference_acceleration_mps2 = 0.0;
-  state_.reference_jerk_mps3 = 0.0;
-  state_.acceleration_limited = false;
-  state_.jerk_limited = false;
+  state_ = {.user_velocity_mps = reference_velocity_mps,
+            .reference_velocity_mps = reference_velocity_mps};
   acceleration_command_mps2_ = 0.0;
 }
 
@@ -43,7 +54,6 @@ VelocityReferenceState VelocityReferencePlanner::update(double user_velocity_mps
       std::isfinite(max_jerk_mps3) ? std::max(0.0, max_jerk_mps3) : 0.0;
 
   const double old_reference_velocity = state_.reference_velocity_mps;
-  const double old_acceleration_command = acceleration_command_mps2_;
   double active_target = finite_user_velocity;
 
   // A sign reversal is explicitly two legs: brake the existing motion to
@@ -60,26 +70,60 @@ VelocityReferenceState VelocityReferencePlanner::update(double user_velocity_mps
   state_.jerk_limited = false;
 
   if (dt == 0.0) {
-    state_.reference_acceleration_mps2 = 0.0;
+    state_.reference_acceleration_mps2 =
+        endpoint_continuity_enabled_ ? acceleration_command_mps2_ : 0.0;
     state_.reference_jerk_mps3 = 0.0;
     return state_;
   }
 
-  const double velocity_delta = active_target - old_reference_velocity;
+  const double delta = active_target - old_reference_velocity;
   const bool slowing_down = std::abs(active_target) < std::abs(old_reference_velocity);
   const double limit = slowing_down ? deceleration_limit : acceleration_limit;
-  const double desired_acceleration = signed_limit(limit, velocity_delta);
+  if (!endpoint_continuity_enabled_) {
+    return updateLegacy(active_target, dt, limit, jerk_limit);
+  }
 
+  const double previous = acceleration_command_mps2_;
+  double next = signed_limit(limit, delta);
+  double velocity = old_reference_velocity + next * dt;
+  if (jerk_limit > 0.0) {
+    const double step = jerk_limit * dt;
+    const double arrival = arrival_acceleration(delta, previous, dt, step);
+    // A changed target can move inside the minimum stopping distance. In
+    // that case unwind at the allowed jerk instead of snapping to zero.
+    next = move_toward(previous, signed_limit(std::min(limit, arrival), delta), step);
+    velocity = old_reference_velocity + 0.5 * (previous + next) * dt;
+    if (std::abs(next) < 1e-12 && std::abs(active_target - velocity) < 1e-12) {
+      next = 0.0;
+      velocity = active_target;
+    }
+  } else if (std::abs(delta) <= limit * dt) {
+    velocity = active_target;
+    next = 0.0;
+  }
+
+  acceleration_command_mps2_ = next;
+  state_.reference_velocity_mps = velocity;
+  state_.reference_acceleration_mps2 = next;
+  state_.reference_jerk_mps3 = (next - previous) / dt;
+  state_.acceleration_limited = limit > 0.0 && std::abs(next) >= limit - 1e-12;
+  state_.jerk_limited = jerk_limit > 0.0 && std::abs(next - previous) >= jerk_limit * dt - 1e-12;
+  return state_;
+}
+
+VelocityReferenceState VelocityReferencePlanner::updateLegacy(
+    double active_target, double dt, double limit, double jerk_limit) {
+  const double old_reference_velocity = state_.reference_velocity_mps;
+  const double old_acceleration_command = acceleration_command_mps2_;
+  const double velocity_delta = active_target - old_reference_velocity;
+  const double desired_acceleration = signed_limit(limit, velocity_delta);
   if (velocity_delta == 0.0) {
     const double next_acceleration_command =
-        jerk_limit > 0.0
-            ? move_toward(old_acceleration_command, 0.0, jerk_limit * dt)
-            : 0.0;
+        jerk_limit > 0.0 ? move_toward(old_acceleration_command, 0.0, jerk_limit * dt) : 0.0;
     acceleration_command_mps2_ = next_acceleration_command;
     state_.reference_acceleration_mps2 = 0.0;
     state_.reference_jerk_mps3 =
         (next_acceleration_command - old_acceleration_command) / dt;
-    state_.acceleration_limited = false;
     state_.jerk_limited = std::abs(next_acceleration_command) > 1e-12;
     return state_;
   }
@@ -95,25 +139,17 @@ VelocityReferenceState VelocityReferencePlanner::update(double user_velocity_mps
       (next_acceleration_command - old_acceleration_command) / dt;
   state_.acceleration_limited = limit > 0.0 &&
                                 std::abs(next_acceleration_command) >= limit - 1e-12;
-
-  double next_reference_velocity =
-      old_reference_velocity + next_acceleration_command * dt;
+  double next_reference_velocity = old_reference_velocity + next_acceleration_command * dt;
   const bool crossed_target =
       (velocity_delta > 0.0 && next_reference_velocity > active_target) ||
       (velocity_delta < 0.0 && next_reference_velocity < active_target);
-  const bool landed_on_target = next_reference_velocity == active_target;
-  if (crossed_target || landed_on_target) {
+  if (crossed_target || next_reference_velocity == active_target) {
     next_reference_velocity = active_target;
-    // Do not let the acceleration ramp carry the reference through a target
-    // or the zero crossing of a reversal. Retain the actual final transition
-    // acceleration so the next update can ramp it back to zero within the
-    // jerk bound while holding the reference exactly at its target.
     acceleration_command_mps2_ =
         (next_reference_velocity - old_reference_velocity) / dt;
   } else {
     acceleration_command_mps2_ = next_acceleration_command;
   }
-
   state_.reference_velocity_mps = next_reference_velocity;
   state_.reference_acceleration_mps2 =
       (next_reference_velocity - old_reference_velocity) / dt;

@@ -23,11 +23,10 @@ physical model used to judge the robot.
   completed-step feedback. It does not convert SPS directly into force.
 - The v12 controller uses a reversal-aware velocity reference, shared
   acceleration authority, velocity P feedback, optional bounded leaky I, and
-  fixed COM trim with adaptive trim disabled in the checked-in profile.
-- The current shared [`pid.conf`](../pid.conf) is `203550 / 1932 / 0` inner
-  gains, `K_v=8`, a `3 Hz` velocity-feedback pole, `10°` outer authority, and
-  zero I. It is the golden StepperPhaseElectrical simulator profile; it is not
-  a hardware deployment approval.
+  fixed COM trim. The controller does not learn trim online.
+- The root [`pid.conf`](../pid.conf) uses velocity P feedback with zero I.
+  The [electrical benchmark profile](../tests/data/stepper_authority_pid.conf)
+  exercises velocity PI at higher speed in simulation only.
 
 ## Hardware evidence and limits
 

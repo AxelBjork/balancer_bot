@@ -17,14 +17,128 @@ constexpr double kSettledDurationS = 0.5;
 
 double event_start_s(const SimulatorScenario& scenario) {
   double start = std::numeric_limits<double>::infinity();
-  for (const auto& disturbance : scenario.disturbances) start = std::min(start, disturbance.start_s);
-  for (const auto& segment : scenario.joy_segments) start = std::min(start, segment.start_s);
+  for (const auto& disturbance : scenario.inputs.disturbances) start = std::min(start, disturbance.start_s);
+  for (const auto& segment : scenario.inputs.joy_segments) start = std::min(start, segment.start_s);
   return std::isfinite(start) ? start : 0.0;
 }
 
 double dt_at(const std::vector<SimulatorTimelineRow>& rows, size_t index) {
   if (index == 0 || index >= rows.size()) return 0.0;
   return std::max(0.0, rows[index].sim_time_s - rows[index - 1].sim_time_s);
+}
+
+double rms(const std::vector<double>& values) {
+  if (values.empty()) return 0.0;
+  double squared = 0.0;
+  for (const double value : values) squared += value * value;
+  return std::sqrt(squared / static_cast<double>(values.size()));
+}
+
+double percentile(std::vector<double> values, double fraction) {
+  if (values.empty()) return 0.0;
+  fraction = std::clamp(fraction, 0.0, 1.0);
+  std::sort(values.begin(), values.end());
+  const double position = fraction * static_cast<double>(values.size() - 1);
+  const size_t lower = static_cast<size_t>(position);
+  const size_t upper = std::min(values.size() - 1, lower + 1);
+  const double weight = position - static_cast<double>(lower);
+  return values[lower] + weight * (values[upper] - values[lower]);
+}
+
+void calculate_slew_metrics(const SimulatorRunResult& result, ScenarioMetrics& metrics) {
+  const auto& rows = result.rows;
+  if (rows.size() < 2) return;
+
+  std::vector<double> requested_deltas;
+  std::vector<double> pitch_error_deltas;
+  std::vector<double> pitch_rate_deltas;
+  std::vector<double> pitch_accel_deltas;
+  std::vector<double> pitch_target_deltas;
+  std::vector<double> requested_applied_errors;
+  requested_deltas.reserve(rows.size() - 1);
+  pitch_error_deltas.reserve(rows.size() - 1);
+  pitch_rate_deltas.reserve(rows.size() - 1);
+  pitch_accel_deltas.reserve(rows.size() - 1);
+  pitch_target_deltas.reserve(rows.size() - 1);
+  requested_applied_errors.reserve(rows.size() - 1);
+
+  size_t slew_active_count = 0;
+  size_t longest_slew_frames = 0;
+  size_t current_slew_frames = 0;
+  double previous_pitch_rad = rows.front().pitch_deg * M_PI / 180.0;
+  double previous_target_rad = rows.front().final_pitch_target_deg * M_PI / 180.0;
+  double previous_rate_term = rows.front().pitch_rate_feedback_sps;
+  double previous_accel_term = rows.front().pitch_accel_feedback_sps;
+  for (size_t index = 1; index < rows.size(); ++index) {
+    const auto& previous = rows[index - 1];
+    const auto& row = rows[index];
+    const double pitch_rad = row.pitch_deg * M_PI / 180.0;
+    const double target_rad = row.final_pitch_target_deg * M_PI / 180.0;
+    const double pitch_error_delta =
+        row.active_pitch_gain_sps_per_rad * (pitch_rad - previous_pitch_rad);
+    const double pitch_rate_delta = row.pitch_rate_feedback_sps - previous_rate_term;
+    const double pitch_accel_delta = row.pitch_accel_feedback_sps - previous_accel_term;
+    const double pitch_target_delta =
+        -row.active_pitch_gain_sps_per_rad * (target_rad - previous_target_rad);
+    const double requested_delta = row.u_sps - previous.u_sps;
+    const double requested_applied_error = std::max(
+        std::abs(row.left_sps - row.left_slewed_sps),
+        std::abs(row.right_sps - row.right_slewed_sps));
+
+    requested_deltas.push_back(std::abs(requested_delta));
+    pitch_error_deltas.push_back(std::abs(pitch_error_delta));
+    pitch_rate_deltas.push_back(std::abs(pitch_rate_delta));
+    pitch_accel_deltas.push_back(std::abs(pitch_accel_delta));
+    pitch_target_deltas.push_back(std::abs(pitch_target_delta));
+    requested_applied_errors.push_back(requested_applied_error);
+    metrics.integrated_slew_excess_sps +=
+        std::max(0.0, std::abs(requested_delta) -
+                          Config::motor_slew_sps_per_s / Config::control_hz);
+
+    const bool slew_active = requested_applied_error > 1e-9 ||
+                             (row.actuator_saturation_flags &
+                              (ActuatorSaturationLeftSlew | ActuatorSaturationRightSlew));
+    if (slew_active) {
+      ++slew_active_count;
+      ++current_slew_frames;
+      longest_slew_frames = std::max(longest_slew_frames, current_slew_frames);
+    } else {
+      current_slew_frames = 0;
+    }
+    previous_pitch_rad = pitch_rad;
+    previous_target_rad = target_rad;
+    previous_rate_term = row.pitch_rate_feedback_sps;
+    previous_accel_term = row.pitch_accel_feedback_sps;
+  }
+
+  const double frame_count = static_cast<double>(rows.size() - 1);
+  metrics.slew_active_fraction = static_cast<double>(slew_active_count) / frame_count;
+  metrics.longest_slew_limited_interval_s =
+      static_cast<double>(longest_slew_frames) * dt_at(rows, 1);
+  metrics.requested_applied_error_rms_sps = rms(requested_applied_errors);
+  metrics.requested_applied_error_p95_sps = percentile(requested_applied_errors, 0.95);
+  metrics.requested_applied_error_peak_sps =
+      *std::max_element(requested_applied_errors.begin(), requested_applied_errors.end());
+  metrics.requested_command_delta_p95_sps = percentile(requested_deltas, 0.95);
+  metrics.requested_command_delta_p99_sps = percentile(requested_deltas, 0.99);
+  metrics.requested_command_delta_peak_sps =
+      *std::max_element(requested_deltas.begin(), requested_deltas.end());
+  metrics.pitch_error_command_delta_p95_sps = percentile(pitch_error_deltas, 0.95);
+  metrics.pitch_error_command_delta_p99_sps = percentile(pitch_error_deltas, 0.99);
+  metrics.pitch_error_command_delta_peak_sps =
+      *std::max_element(pitch_error_deltas.begin(), pitch_error_deltas.end());
+  metrics.pitch_rate_command_delta_p95_sps = percentile(pitch_rate_deltas, 0.95);
+  metrics.pitch_rate_command_delta_p99_sps = percentile(pitch_rate_deltas, 0.99);
+  metrics.pitch_rate_command_delta_peak_sps =
+      *std::max_element(pitch_rate_deltas.begin(), pitch_rate_deltas.end());
+  metrics.pitch_accel_command_delta_p95_sps = percentile(pitch_accel_deltas, 0.95);
+  metrics.pitch_accel_command_delta_p99_sps = percentile(pitch_accel_deltas, 0.99);
+  metrics.pitch_accel_command_delta_peak_sps =
+      *std::max_element(pitch_accel_deltas.begin(), pitch_accel_deltas.end());
+  metrics.pitch_target_command_delta_p95_sps = percentile(pitch_target_deltas, 0.95);
+  metrics.pitch_target_command_delta_p99_sps = percentile(pitch_target_deltas, 0.99);
+  metrics.pitch_target_command_delta_peak_sps =
+      *std::max_element(pitch_target_deltas.begin(), pitch_target_deltas.end());
 }
 
 struct ActiveCommandInterval {
@@ -37,7 +151,7 @@ ActiveCommandInterval first_active_command_interval(const SimulatorRunResult& re
   if (result.scenario.name.rfind("speed_envelope_", 0) == 0) {
     double start_s = std::numeric_limits<double>::infinity();
     double end_s = 0.0;
-    for (const auto& segment : result.scenario.joy_segments) {
+    for (const auto& segment : result.scenario.inputs.joy_segments) {
       if (segment.duration_s <= 0.0 ||
           (std::abs(segment.forward) <= 1e-9 && std::abs(segment.forward_end) <= 1e-9)) {
         continue;
@@ -52,10 +166,10 @@ ActiveCommandInterval first_active_command_interval(const SimulatorRunResult& re
     return {};
   }
 
-  for (const auto& segment : result.scenario.joy_segments) {
+  for (const auto& segment : result.scenario.inputs.joy_segments) {
     if (segment.duration_s <= 0.0 || std::abs(segment.forward) <= 1e-9) continue;
     double end_s = std::min(result.scenario.duration_s, segment.start_s + segment.duration_s);
-    for (const auto& other : result.scenario.joy_segments) {
+    for (const auto& other : result.scenario.inputs.joy_segments) {
       if (other.start_s > segment.start_s + 1e-9) end_s = std::min(end_s, other.start_s);
     }
     if (end_s > segment.start_s + 1e-9) {
@@ -120,7 +234,7 @@ void calculate_hold_metrics(const SimulatorRunResult& result, ScenarioMetrics& m
   constexpr double kHoldWindowS = 1.0;
   HoldWindowAccumulator accumulated;
 
-  for (const auto& segment : result.scenario.joy_segments) {
+  for (const auto& segment : result.scenario.inputs.joy_segments) {
     if (segment.duration_s <= 0.0) continue;
     const double command_end = std::abs(segment.forward_end) > 1e-9
                                    ? segment.forward_end
@@ -133,7 +247,7 @@ void calculate_hold_metrics(const SimulatorRunResult& result, ScenarioMetrics& m
     }
 
     double active_end_s = segment.start_s + segment.duration_s;
-    for (const auto& other : result.scenario.joy_segments) {
+    for (const auto& other : result.scenario.inputs.joy_segments) {
       if (other.start_s > segment.start_s + 1e-9) {
         active_end_s = std::min(active_end_s, other.start_s);
       }
@@ -194,12 +308,12 @@ void calculate_release_metrics(const SimulatorRunResult& result, ScenarioMetrics
   const auto& rows = result.rows;
   if (rows.size() < 2) return;
 
-  for (const auto& segment : result.scenario.joy_segments) {
+  for (const auto& segment : result.scenario.inputs.joy_segments) {
     const double release_s = segment.start_s + segment.duration_s;
     if (segment.duration_s <= 0.0 || release_s >= result.scenario.duration_s) continue;
 
     double next_command_s = result.scenario.duration_s;
-    for (const auto& other : result.scenario.joy_segments) {
+    for (const auto& other : result.scenario.inputs.joy_segments) {
       if (other.start_s > release_s + 1e-9) {
         next_command_s = std::min(next_command_s, other.start_s);
       }
@@ -305,13 +419,13 @@ ScenarioMetrics calculate_tuning_metrics(const SimulatorRunResult& result) {
   double command_squared = 0.0;
   size_t command_count = 0;
   double previous_command = rows.front().u_sps;
-  double initial_rate = result.scenario.initial_pitch_rate_dps;
+  double initial_rate = result.scenario.plant.initial.pitch_rate_dps;
   double observed_rate_sign = initial_rate;
   bool arrested = false;
   double continuous_saturation_s = 0.0;
   double first_peak = 0.0;
   double rebound = 0.0;
-  double primary_pitch_sign = result.scenario.initial_pitch_deg;
+  double primary_pitch_sign = result.scenario.plant.initial.pitch_deg;
   bool pitch_crossed_zero = false;
   double final_velocity_sum = 0.0;
   size_t final_velocity_count = 0;
@@ -537,6 +651,7 @@ ScenarioMetrics calculate_tuning_metrics(const SimulatorRunResult& result) {
   if (!metrics.settled) metrics.settling_time_s = std::numeric_limits<double>::infinity();
   calculate_release_metrics(result, metrics);
   calculate_active_distance_metrics(result, metrics);
+  calculate_slew_metrics(result, metrics);
   metrics.safe = !result.fell && result.actuator_fault_count == 0 &&
                  result.controller_fault_flags == 0 && std::isfinite(metrics.peak_pitch_deg) &&
                  std::isfinite(metrics.peak_rate_dps);
@@ -623,6 +738,17 @@ std::string tuning_metrics_csv_header() {
          "active_mean_a_i_mps2,active_peak_a_ref_mps2,active_peak_a_p_mps2,"
          "active_peak_a_i_mps2,active_distance_valid,"
          "drive_pitch_peak_deg,outer_limit_fraction,"
+         "slew_active_fraction,requested_applied_error_rms_sps,"
+         "requested_applied_error_p95_sps,requested_applied_error_peak_sps,"
+         "requested_command_delta_p95_sps,requested_command_delta_p99_sps,"
+         "requested_command_delta_peak_sps,pitch_error_command_delta_p95_sps,"
+         "pitch_error_command_delta_p99_sps,pitch_error_command_delta_peak_sps,"
+         "pitch_rate_command_delta_p95_sps,pitch_rate_command_delta_p99_sps,"
+         "pitch_rate_command_delta_peak_sps,pitch_accel_command_delta_p95_sps,"
+         "pitch_accel_command_delta_p99_sps,pitch_accel_command_delta_peak_sps,"
+         "pitch_target_command_delta_p95_sps,pitch_target_command_delta_p99_sps,"
+         "pitch_target_command_delta_peak_sps,integrated_slew_excess_sps,"
+         "longest_slew_limited_interval_s,"
          "growing_oscillation,settled,safe";
 }
 
@@ -659,6 +785,24 @@ std::string tuning_metrics_csv_row(const ScenarioMetrics& m) {
          << m.active_peak_a_ref_mps2 << ',' << m.active_peak_a_p_mps2 << ','
          << m.active_peak_a_i_mps2 << ',' << m.active_distance_valid << ','
          << m.drive_pitch_peak_deg << ',' << m.outer_limit_fraction << ','
+         << m.slew_active_fraction << ',' << m.requested_applied_error_rms_sps << ','
+         << m.requested_applied_error_p95_sps << ',' << m.requested_applied_error_peak_sps << ','
+         << m.requested_command_delta_p95_sps << ',' << m.requested_command_delta_p99_sps << ','
+         << m.requested_command_delta_peak_sps << ','
+         << m.pitch_error_command_delta_p95_sps << ','
+         << m.pitch_error_command_delta_p99_sps << ','
+         << m.pitch_error_command_delta_peak_sps << ','
+         << m.pitch_rate_command_delta_p95_sps << ','
+         << m.pitch_rate_command_delta_p99_sps << ','
+         << m.pitch_rate_command_delta_peak_sps << ','
+         << m.pitch_accel_command_delta_p95_sps << ','
+         << m.pitch_accel_command_delta_p99_sps << ','
+         << m.pitch_accel_command_delta_peak_sps << ','
+         << m.pitch_target_command_delta_p95_sps << ','
+         << m.pitch_target_command_delta_p99_sps << ','
+         << m.pitch_target_command_delta_peak_sps << ','
+         << m.integrated_slew_excess_sps << ','
+         << m.longest_slew_limited_interval_s << ','
          << m.growing_oscillation << ',' << m.settled << ','
          << m.safe;
   return output.str();

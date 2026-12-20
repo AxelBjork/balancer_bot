@@ -14,7 +14,7 @@ AllowUsers vscode
 
 X11Forwarding no
 AllowAgentForwarding no
-AllowTcpForwarding no
+AllowTcpForwarding yes
 GatewayPorts no
 PermitTunnel no
 PermitUserEnvironment no

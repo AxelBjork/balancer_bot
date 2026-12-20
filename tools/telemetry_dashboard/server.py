@@ -108,7 +108,7 @@ MAX_STEP_RATE_SPS = 64000.0
 MAX_MOTION_PITCH_SETPOINT_DEG = 45.0
 METERS_PER_STEP = 2.0 * math.pi * 0.0412 / 6400.0
 DISPLAY_HZ = 50.0
-DISPLAY_HISTORY_SECONDS = 120.0
+DISPLAY_HISTORY_SECONDS = 240.0
 DISPLAY_HISTORY_POINTS = 6000
 UDP_RECEIVE_BUFFER_BYTES = 4 * 1024 * 1024
 STATUS_HZ = 2.0
@@ -261,8 +261,8 @@ def _validate_pid_values(values: dict[str, Any], *, require_complete: bool = Tru
         raise ValueError("PID field fixed_com_trim_deg exceeds the supported range.")
     if normalized.get("adaptive_com_trim_limit_deg", 0.0) > 45.0:
         raise ValueError("PID field adaptive_com_trim_limit_deg exceeds the supported range.")
-    if normalized.get("adaptive_com_trim_enabled", 0.0) not in (0.0, 1.0):
-        raise ValueError("PID field adaptive_com_trim_enabled must be 0 or 1.")
+    if normalized.get("adaptive_com_trim_enabled", 0.0) != 0.0:
+        raise ValueError("PID field adaptive_com_trim_enabled must be 0.")
     if "turn_max_sps" in normalized and "balance_max_sps" in normalized:
         if normalized["balance_max_sps"] <= normalized["turn_max_sps"]:
             raise ValueError("PID balance_max_sps must exceed turn_max_sps.")
@@ -413,7 +413,6 @@ def telemetry_view(sample: SystemTelemetryPayload, sequence: int, received_at: f
             "adaptive_com_trim_enabled": bool(sample.adaptive_com_trim_enabled),
             "legacy_outer_fields_valid": bool(sample.legacy_outer_fields_valid),
             "active_accel_lpf_hz": sample.active_accel_lpf_hz,
-            "active_gyro_lpf_hz": sample.active_gyro_lpf_hz,
             "active_gyro_derivative_lpf_hz": sample.active_gyro_derivative_lpf_hz,
             "active_config_generation": sample.active_config_generation,
         },

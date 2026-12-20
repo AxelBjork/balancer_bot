@@ -147,6 +147,7 @@ if (BUILD_TESTS)
     ${TEST_DIR}/simulator/simulator_scheduler.cpp
     ${TEST_DIR}/simulator/simulator_engine.cpp
     ${TEST_DIR}/simulator/simulator_runner.cpp
+    ${TEST_DIR}/simulator/simulator_timeline.cpp
     ${TEST_DIR}/simulator/tuner_support.cpp
   )
   target_link_libraries(balancer_sim_support PRIVATE balancer_common)
@@ -196,10 +197,25 @@ if (BUILD_TESTS)
   )
   target_link_libraries(balancer_simulator PRIVATE balancer_common balancer_sim_support)
 
+  add_executable(balancer_benchmark
+    ${TEST_DIR}/simulator_benchmark_main.cpp
+    ${TEST_DIR}/stubs/pigpiod_stub.cpp
+  )
+  target_link_libraries(balancer_benchmark PRIVATE balancer_common balancer_sim_support)
+  add_dependencies(balancer_simulator balancer_benchmark)
+
   add_executable(balancer_plant_audit
     ${TEST_DIR}/plant_audit_main.cpp
   )
   target_link_libraries(balancer_plant_audit PRIVATE balancer_common balancer_sim_support)
+
+  add_executable(balancer_outer_loop_ab
+    ${TEST_DIR}/simulator_outer_loop_ab_main.cpp
+    ${TEST_DIR}/stubs/pigpiod_stub.cpp
+  )
+  target_link_libraries(balancer_outer_loop_ab PRIVATE
+    balancer_common balancer_sim_support
+  )
 
   add_executable(balancer_simulator_tuner
     ${TEST_DIR}/simulator_tuner_main.cpp

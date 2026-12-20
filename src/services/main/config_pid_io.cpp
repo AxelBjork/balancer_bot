@@ -120,7 +120,7 @@ ConfigPidValidationCode ConfigPid::validate_numeric(const ConfigPidValues& value
   if (values.outer_pitch_limit_deg > Config::max_motion_pitch_setpoint_deg ||
       std::abs(values.fixed_com_trim_deg) > 45.0 ||
       values.adaptive_com_trim_limit_deg > 45.0 ||
-      (values.adaptive_com_trim_enabled != 0.0 && values.adaptive_com_trim_enabled != 1.0)) {
+      values.adaptive_com_trim_enabled != 0.0) {
     return ConfigPidValidationCode::OutOfRange;
   }
   if (values.turn_max_sps > Config::max_step_rate_sps ||
@@ -293,6 +293,9 @@ void ConfigPid::load(const std::string& path) {
     case ConfigPidValidationCode::NonPositive:
       throw std::runtime_error("PID configuration contains a non-positive limit");
     case ConfigPidValidationCode::OutOfRange:
+      if (numeric.adaptive_com_trim_enabled != 0.0) {
+        throw std::runtime_error("Adaptive COM trim was removed. Set adaptive_com_trim_enabled = 0");
+      }
       throw std::runtime_error("PID configuration limit exceeds the supported range");
   }
   const bool next_controller_enabled =

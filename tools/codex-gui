@@ -3,14 +3,21 @@ set -Eeuo pipefail
 
 readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+readonly REPOS_ROOT="$(dirname -- "$REPO_ROOT")"
 readonly IMAGE="${CODEX_CONTAINER_IMAGE:-localhost/balancer-bot-codex:local}"
 readonly REBUILD_IMAGE="${CODEX_REBUILD_IMAGE:-0}"
+readonly UPDATE_CODEX="${CODEX_UPDATE:-1}"
 readonly CONTAINER_NAME="${CODEX_CONTAINER_NAME:-balancer-bot-codex-gui}"
 readonly SSH_ALIAS=codex-devcontainer
 readonly SSH_PORT="${CODEX_SSH_PORT:-2222}"
 readonly SSH_KEY_PATH="${CODEX_SSH_KEY_PATH:-$HOME/.ssh/codex-devcontainer}"
 readonly SSH_CONFIG_PATH="${CODEX_SSH_CONFIG_PATH:-$HOME/.ssh/config}"
+readonly SSHD_CONFIG_PATH="$REPO_ROOT/.devcontainer/sshd_config"
+readonly SSHD_ENTRYPOINT_PATH="$REPO_ROOT/.devcontainer/codex-sshd-entrypoint.sh"
 readonly DATA_VOLUME="${CODEX_DATA_VOLUME:-balancer-bot-codex-data}"
+readonly GEMINI_VOLUME="${CODEX_GEMINI_VOLUME:-balancer-bot-gemini-data}"
+readonly ANTIGRAVITY_HUB_VOLUME="${CODEX_ANTIGRAVITY_HUB_VOLUME:-balancer-bot-antigravity-hub}"
+readonly ANTIGRAVITY_SERVER_VOLUME="${CODEX_ANTIGRAVITY_SERVER_VOLUME:-balancer-bot-antigravity-server}"
 readonly HOSTKEY_VOLUME="${CONTAINER_NAME}-hostkeys"
 readonly HOST_GUI="${CODEX_HOST_GUI:-/usr/bin/chatgpt}"
 readonly HOST_UID="$(id -u)"
@@ -68,6 +75,8 @@ command -v podman >/dev/null 2>&1 || fail "Podman is not installed."
 command -v ssh >/dev/null 2>&1 || fail "The host ssh client is not installed."
 [[ -x "$HOST_GUI" ]] || fail "Host ChatGPT app not found at $HOST_GUI."
 [[ -d "$REPO_ROOT" ]] || fail "Repository directory not found: $REPO_ROOT"
+[[ -f "$SSHD_CONFIG_PATH" ]] || fail "SSH daemon config not found: $SSHD_CONFIG_PATH"
+[[ -x "$SSHD_ENTRYPOINT_PATH" ]] || fail "SSH container entrypoint not found or not executable: $SSHD_ENTRYPOINT_PATH"
 
 if host_gui_is_running; then
     fail "Close the ordinary host Codex window before launching the container target."
@@ -106,10 +115,19 @@ Host $SSH_ALIAS
 EOF
 fi
 
-if ! podman volume exists "$DATA_VOLUME" >/dev/null 2>&1; then
-    podman volume create "$DATA_VOLUME" >/dev/null \
-        || fail "Could not create the persistent Codex data volume $DATA_VOLUME."
-fi
+ensure_volume() {
+    local volume="$1"
+    local description="$2"
+    if ! podman volume exists "$volume" >/dev/null 2>&1; then
+        podman volume create "$volume" >/dev/null \
+            || fail "Could not create the persistent $description volume $volume."
+    fi
+}
+
+ensure_volume "$DATA_VOLUME" "Codex data"
+ensure_volume "$GEMINI_VOLUME" "Antigravity/Gemini data"
+ensure_volume "$ANTIGRAVITY_HUB_VOLUME" "Antigravity hub server"
+ensure_volume "$ANTIGRAVITY_SERVER_VOLUME" "Antigravity IDE server"
 
 if podman container exists "$CONTAINER_NAME" >/dev/null 2>&1; then
     podman rm --force "$CONTAINER_NAME" >/dev/null \
@@ -147,7 +165,30 @@ run_profile_args=(
     --pid=host
 )
 
-if [[ "$REBUILD_IMAGE" == "1" ]] || ! podman image exists "$IMAGE" >/dev/null 2>&1; then
+image_has_node_runtime() {
+    podman run --rm --entrypoint /bin/bash "$IMAGE" -lc \
+        'command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1'
+}
+
+update_codex() {
+    [[ "$UPDATE_CODEX" == "1" ]] || return 0
+
+    printf 'Updating Codex CLI in %s.\n' "$CONTAINER_NAME" >&2
+    podman exec --user 0 "$CONTAINER_NAME" /bin/bash -lc \
+        'npm install --global --no-fund --no-audit @openai/codex' \
+        || fail "Could not update Codex CLI in the container."
+
+    local codex_version
+    codex_version="$(podman exec --user vscode "$CONTAINER_NAME" /bin/bash -lc \
+        'codex --version' 2>/dev/null | tail -n 1)"
+    [[ -n "$codex_version" ]] \
+        || fail "Codex CLI update completed, but codex is not available in the container."
+    printf 'Codex CLI ready: %s\n' "$codex_version" >&2
+}
+
+if [[ "$REBUILD_IMAGE" == "1" ]] || \
+   ! podman image exists "$IMAGE" >/dev/null 2>&1 || \
+   ! image_has_node_runtime; then
     printf 'Building %s; the first build can take a while.\n' "$IMAGE" >&2
     podman build \
         "${build_security_args[@]}" \
@@ -171,12 +212,20 @@ podman run -d \
     "${run_profile_args[@]}" \
     "${run_security_args[@]}" \
     --volume "$REPO_ROOT:/workspaces/balancer_bot:rw" \
+    --volume "$REPOS_ROOT:$REPOS_ROOT:rw" \
     --volume "$DATA_VOLUME:/home/vscode/.codex:rw" \
+    --volume "$GEMINI_VOLUME:/home/vscode/.gemini:rw" \
+    --volume "$ANTIGRAVITY_HUB_VOLUME:/home/vscode/.antigravity-hub-server:rw" \
+    --volume "$ANTIGRAVITY_SERVER_VOLUME:/home/vscode/.antigravity-server:rw" \
     --volume "$SSH_KEY_PATH.pub:/home/vscode/.ssh/authorized_keys:ro" \
+    --volume "$SSHD_CONFIG_PATH:/etc/ssh/sshd_config:ro" \
+    --volume "$SSHD_ENTRYPOINT_PATH:/usr/local/bin/codex-sshd-entrypoint:ro" \
     --volume "$HOSTKEY_VOLUME:/etc/ssh/hostkeys:rw" \
     "$IMAGE" >/dev/null \
     || fail "Could not start the Codex container."
 container_started=1
+
+update_codex
 
 for attempt in {1..30}; do
     if ssh -o BatchMode=yes -o ConnectTimeout=2 "$SSH_ALIAS" true >/dev/null 2>&1; then

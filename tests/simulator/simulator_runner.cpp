@@ -19,9 +19,9 @@ SimulatorScenario make_scenario(std::string name, double initial_pitch_deg,
                                 double com_angle_offset_rad, PhysicsProfile physics_profile) {
   SimulatorScenario scenario;
   scenario.name = std::move(name);
-  scenario.initial_pitch_deg = initial_pitch_deg;
-  scenario.com_angle_offset_rad = com_angle_offset_rad;
-  scenario.physics_profile = physics_profile;
+  scenario.plant.initial.pitch_deg = initial_pitch_deg;
+  scenario.plant.com_angle_offset_rad = com_angle_offset_rad;
+  scenario.plant.profile = physics_profile;
   return scenario;
 }
 
@@ -106,7 +106,7 @@ std::optional<SimulatorScenario> simulator_named_scenario(std::string_view name,
   }
   if (name == "disturbance_pulse") {
     auto scenario = make_scenario("disturbance_pulse", 0.0, 0.0, physics_profile);
-    scenario.disturbances.push_back(SimulatorDisturbance{
+    scenario.inputs.disturbances.push_back(SimulatorDisturbance{
         .start_s = 1.0,
         .duration_s = 0.20,
         .force_n = 0.25,
@@ -116,7 +116,7 @@ std::optional<SimulatorScenario> simulator_named_scenario(std::string_view name,
   if (name == "slow_push_recover") {
     auto scenario = make_scenario("slow_push_recover", 0.0, 0.0, physics_profile);
     scenario.duration_s = 20.0;
-    scenario.disturbances = {
+    scenario.inputs.disturbances = {
         SimulatorDisturbance{
             .kind = SimulatorDisturbanceKind::Ramp,
             .start_s = 1.0,
@@ -141,7 +141,7 @@ std::optional<SimulatorScenario> simulator_named_scenario(std::string_view name,
   if (name == "slow_push_runaway") {
     auto scenario = make_scenario("slow_push_runaway", 0.0, 0.0, physics_profile);
     scenario.duration_s = 40.0;
-    scenario.disturbances = {
+    scenario.inputs.disturbances = {
         SimulatorDisturbance{
             .kind = SimulatorDisturbanceKind::Ramp,
             .start_s = 1.0,
@@ -164,7 +164,7 @@ std::optional<SimulatorScenario> simulator_named_scenario(std::string_view name,
   if (name == "hold_bias_long_horizon") {
     auto scenario = make_scenario("hold_bias_long_horizon", 0.0, 0.0, physics_profile);
     scenario.duration_s = 40.0;
-    scenario.disturbances.push_back(SimulatorDisturbance{
+    scenario.inputs.disturbances.push_back(SimulatorDisturbance{
         .kind = SimulatorDisturbanceKind::HoldBias,
         .start_s = 1.0,
         .duration_s = 0.0,
@@ -234,7 +234,7 @@ std::vector<SimulatorScenario> transfer_scenario_set() {
   enum class TransferProfile { Nominal, Secondary };
 
   const auto apply_profile = [](SimulatorScenario& scenario, TransferProfile profile) {
-    scenario.physics_profile = profile == TransferProfile::Secondary
+    scenario.plant.profile = profile == TransferProfile::Secondary
                                    ? PhysicsProfile::ActuatorStress
                                    : PhysicsProfile::DirectActuator;
   };
@@ -243,8 +243,8 @@ std::vector<SimulatorScenario> transfer_scenario_set() {
     SimulatorScenario scenario;
     scenario.name = std::move(name);
     scenario.duration_s = 20.0;
-    scenario.initial_pitch_deg = sign * 3.0;
-    scenario.com_angle_offset_rad = sign * kComOffsetRad;
+    scenario.plant.initial.pitch_deg = sign * 3.0;
+    scenario.plant.com_angle_offset_rad = sign * kComOffsetRad;
     apply_profile(scenario, profile);
     return scenario;
   };
@@ -253,13 +253,13 @@ std::vector<SimulatorScenario> transfer_scenario_set() {
     SimulatorScenario scenario;
     scenario.name = std::move(name);
     scenario.duration_s = 20.0;
-    scenario.disturbances.push_back(SimulatorDisturbance{
+    scenario.inputs.disturbances.push_back(SimulatorDisturbance{
         .kind = SimulatorDisturbanceKind::Step,
         .start_s = 2.0,
         .duration_s = 0.1,
         .force_n = 0.5,
     });
-    scenario.disturbances.push_back(SimulatorDisturbance{
+    scenario.inputs.disturbances.push_back(SimulatorDisturbance{
         .kind = SimulatorDisturbanceKind::Step,
         .start_s = 10.0,
         .duration_s = 0.1,
@@ -273,13 +273,13 @@ std::vector<SimulatorScenario> transfer_scenario_set() {
     SimulatorScenario scenario;
     scenario.name = std::move(name);
     scenario.duration_s = 23.0;
-    scenario.joy_segments.push_back(SimulatorJoySegment{
+    scenario.inputs.joy_segments.push_back(SimulatorJoySegment{
         .start_s = 8.0,
         .duration_s = 3.0,
         .forward = drive_command,
         .forward_end = drive_command,
     });
-    scenario.joy_segments.push_back(SimulatorJoySegment{
+    scenario.inputs.joy_segments.push_back(SimulatorJoySegment{
         .start_s = 15.0,
         .duration_s = 3.0,
         .forward = -drive_command,
@@ -306,9 +306,9 @@ std::vector<SimulatorScenario> tuning_inner_scenario_set(PhysicsProfile physics_
     SimulatorScenario scenario;
     scenario.name = std::move(name);
     scenario.duration_s = 4.0;
-    scenario.initial_pitch_deg = pitch_deg;
-    scenario.initial_pitch_rate_dps = pitch_rate_dps;
-    scenario.physics_profile = physics_profile;
+    scenario.plant.initial.pitch_deg = pitch_deg;
+    scenario.plant.initial.pitch_rate_dps = pitch_rate_dps;
+    scenario.plant.profile = physics_profile;
     return scenario;
   };
   return {
@@ -320,21 +320,93 @@ std::vector<SimulatorScenario> tuning_inner_scenario_set(PhysicsProfile physics_
   };
 }
 
+std::vector<SimulatorScenario> tuning_root_controller_scenario_set(
+    PhysicsProfile physics_profile) {
+  // This surface uses the root pid.conf speed and the selected physical
+  // profile defaults. It is intentionally separate from the older 0.12 m/s
+  // proxy tuning scenarios.
+  constexpr double kUserSpeedMps = 0.3;
+  constexpr double kDeadzone = Config::deadzone;
+  const auto command_for_velocity = [](double velocity_mps) {
+    if (std::abs(velocity_mps) <= 1e-12) return 0.0;
+    const double magnitude = std::clamp(std::abs(velocity_mps) / kUserSpeedMps, 0.0, 1.0);
+    return std::copysign(kDeadzone + magnitude * (1.0 - kDeadzone), velocity_mps);
+  };
+  const auto make = [physics_profile](std::string name, double duration_s) {
+    SimulatorScenario scenario;
+    scenario.name = std::move(name);
+    scenario.duration_s = duration_s;
+    scenario.plant.profile = physics_profile;
+    return scenario;
+  };
+  const auto held = [&](std::string name, double target_mps, double duration_s,
+                        double hold_duration_s) {
+    auto scenario = make(std::move(name), duration_s);
+    scenario.inputs.joy_segments = {{1.0, hold_duration_s, command_for_velocity(target_mps), 0.0,
+                              command_for_velocity(target_mps), 0.0}};
+    return scenario;
+  };
+
+  auto neutral = make("root_neutral_balance", 10.0);
+  auto pitch_pos_1 = make("root_pitch_pos1", 10.0);
+  pitch_pos_1.plant.initial.pitch_deg = 1.0;
+  auto pitch_neg_1 = make("root_pitch_neg1", 10.0);
+  pitch_neg_1.plant.initial.pitch_deg = -1.0;
+  auto pitch_pos_4 = make("root_pitch_pos4", 12.0);
+  pitch_pos_4.plant.initial.pitch_deg = 4.0;
+  auto pitch_neg_4 = make("root_pitch_neg4", 12.0);
+  pitch_neg_4.plant.initial.pitch_deg = -4.0;
+
+  auto positive_015 = held("root_motion_pos015_hold_release", 0.15, 16.0, 7.0);
+  auto negative_015 = held("root_motion_neg015_hold_release", -0.15, 16.0, 7.0);
+  auto positive_030 = held("root_motion_pos030_hold_release", 0.30, 18.0, 8.0);
+  auto negative_030 = held("root_motion_neg030_hold_release", -0.30, 18.0, 8.0);
+
+  auto reversal = make("root_motion_reversal_pos030_neg030", 25.0);
+  reversal.inputs.joy_segments = {
+      {1.0, 8.0, command_for_velocity(0.30), 0.0, command_for_velocity(0.30), 0.0},
+      {9.0, 8.0, command_for_velocity(-0.30), 0.0, command_for_velocity(-0.30), 0.0},
+  };
+  auto reverse_reversal = make("root_motion_reversal_neg030_pos030", 25.0);
+  reverse_reversal.inputs.joy_segments = {
+      {1.0, 8.0, command_for_velocity(-0.30), 0.0, command_for_velocity(-0.30), 0.0},
+      {9.0, 8.0, command_for_velocity(0.30), 0.0, command_for_velocity(0.30), 0.0},
+  };
+
+  auto push = make("root_push_recovery", 12.0);
+  push.inputs.disturbances.push_back({
+      .kind = SimulatorDisturbanceKind::Step, .start_s = 3.0, .duration_s = 0.15,
+      .force_n = 0.5});
+  auto moving_push = held("root_motion_pos015_push", 0.15, 16.0, 10.0);
+  moving_push.inputs.disturbances.push_back({
+      .kind = SimulatorDisturbanceKind::Step, .start_s = 4.0, .duration_s = 0.15,
+      .force_n = 0.5});
+
+  auto initial_velocity = make("root_initial_velocity_pos1500", 18.0);
+  initial_velocity.plant.initial.velocity_mps = 1500.0 * Config::meters_per_step;
+  auto initial_velocity_negative = make("root_initial_velocity_neg1500", 18.0);
+  initial_velocity_negative.plant.initial.velocity_mps = -1500.0 * Config::meters_per_step;
+
+  return {neutral, pitch_pos_1, pitch_neg_1, pitch_pos_4, pitch_neg_4, positive_015,
+          negative_015, positive_030, negative_030, reversal, reverse_reversal, push,
+          moving_push, initial_velocity, initial_velocity_negative};
+}
+
 std::vector<SimulatorScenario> tuning_authority_scenario_set(PhysicsProfile physics_profile) {
   const auto release = [physics_profile](std::string name, double pitch_deg) {
     SimulatorScenario scenario;
     scenario.name = std::move(name);
     scenario.duration_s = 5.0;
-    scenario.initial_pitch_deg = pitch_deg;
-    scenario.physics_profile = physics_profile;
+    scenario.plant.initial.pitch_deg = pitch_deg;
+    scenario.plant.profile = physics_profile;
     return scenario;
   };
   const auto push = [physics_profile](std::string name, double force_n) {
     SimulatorScenario scenario;
     scenario.name = std::move(name);
     scenario.duration_s = 5.0;
-    scenario.physics_profile = physics_profile;
-    scenario.disturbances.push_back(SimulatorDisturbance{
+    scenario.plant.profile = physics_profile;
+    scenario.inputs.disturbances.push_back(SimulatorDisturbance{
         .kind = SimulatorDisturbanceKind::Step,
         .start_s = 1.0,
         .duration_s = 0.10,
@@ -357,8 +429,8 @@ std::vector<SimulatorScenario> tuning_drive_scenario_set(PhysicsProfile physics_
   SimulatorScenario scenario;
   scenario.name = "tuning_drive_bidirectional";
   scenario.duration_s = 9.0;
-  scenario.physics_profile = physics_profile;
-  scenario.joy_segments = {
+  scenario.plant.profile = physics_profile;
+  scenario.inputs.joy_segments = {
       SimulatorJoySegment{.start_s = 1.0, .duration_s = 2.0, .forward = 0.5, .forward_end = 0.5},
       SimulatorJoySegment{.start_s = 5.0, .duration_s = 2.0, .forward = -0.5, .forward_end = -0.5},
   };
@@ -370,16 +442,16 @@ std::vector<SimulatorScenario> tuning_velocity_scenario_set(PhysicsProfile physi
     SimulatorScenario scenario;
     scenario.name = std::move(name);
     scenario.duration_s = 10.0;
-    scenario.initial_velocity_mps = sign * 1500.0 * Config::meters_per_step;
-    scenario.physics_profile = physics_profile;
+    scenario.plant.initial.velocity_mps = sign * 1500.0 * Config::meters_per_step;
+    scenario.plant.profile = physics_profile;
     return scenario;
   };
   const auto push = [physics_profile](std::string name, double force_n) {
     SimulatorScenario scenario;
     scenario.name = std::move(name);
     scenario.duration_s = 10.0;
-    scenario.physics_profile = physics_profile;
-    scenario.disturbances.push_back(SimulatorDisturbance{
+    scenario.plant.profile = physics_profile;
+    scenario.inputs.disturbances.push_back(SimulatorDisturbance{
         .kind = SimulatorDisturbanceKind::Step,
         .start_s = 2.0,
         .duration_s = 0.10,
@@ -392,7 +464,7 @@ std::vector<SimulatorScenario> tuning_velocity_scenario_set(PhysicsProfile physi
   SimulatorScenario neutral;
   neutral.name = "tuning_velocity_neutral";
   neutral.duration_s = 6.0;
-  neutral.physics_profile = physics_profile;
+  neutral.plant.profile = physics_profile;
   scenarios.push_back(neutral);
   scenarios.push_back(release("tuning_velocity_release_pos", 1.0));
   scenarios.push_back(release("tuning_velocity_release_neg", -1.0));
@@ -402,7 +474,7 @@ std::vector<SimulatorScenario> tuning_velocity_scenario_set(PhysicsProfile physi
   auto drive = tuning_drive_scenario_set(physics_profile);
   drive.front().name = "tuning_velocity_drive";
   drive.front().duration_s = 10.0;
-  drive.front().disturbances.push_back(SimulatorDisturbance{
+  drive.front().inputs.disturbances.push_back(SimulatorDisturbance{
       .kind = SimulatorDisturbanceKind::Step,
       .start_s = 2.5,
       .duration_s = 0.10,
@@ -422,30 +494,30 @@ std::vector<SimulatorScenario> tuning_motion_scenario_set(PhysicsProfile physics
     SimulatorScenario scenario;
     scenario.name = std::move(name);
     scenario.duration_s = duration_s;
-    scenario.physics_profile = physics_profile;
+    scenario.plant.profile = physics_profile;
     return scenario;
   };
   auto positive = motion("motion_positive_hold_release", 8.0);
-  positive.joy_segments = {{1.0, 3.0, kHalfSpeedCommand, 0.0, kHalfSpeedCommand, 0.0}};
+  positive.inputs.joy_segments = {{1.0, 3.0, kHalfSpeedCommand, 0.0, kHalfSpeedCommand, 0.0}};
 
   auto negative = motion("motion_negative_hold_release", 8.0);
-  negative.joy_segments = {{1.0, 3.0, -kHalfSpeedCommand, 0.0, -kHalfSpeedCommand, 0.0}};
+  negative.inputs.joy_segments = {{1.0, 3.0, -kHalfSpeedCommand, 0.0, -kHalfSpeedCommand, 0.0}};
 
   auto reversal = motion("motion_reversal_through_zero", 9.0);
-  reversal.joy_segments = {
+  reversal.inputs.joy_segments = {
       {1.0, 2.5, kHalfSpeedCommand, 0.0, kHalfSpeedCommand, 0.0},
       {5.0, 2.5, -kHalfSpeedCommand, 0.0, -kHalfSpeedCommand, 0.0},
   };
 
   auto ramp = motion("motion_analog_ramp", 8.0);
-  ramp.joy_segments = {{1.0, 4.0, 0.0, 0.0, kHalfSpeedCommand, 0.0}};
+  ramp.inputs.joy_segments = {{1.0, 4.0, 0.0, 0.0, kHalfSpeedCommand, 0.0}};
 
   auto high_speed = motion("motion_high_speed_hold_release", 8.0);
-  high_speed.joy_segments = {{1.0, 2.5, kFullSpeedCommand, 0.0, kFullSpeedCommand, 0.0}};
+  high_speed.inputs.joy_segments = {{1.0, 2.5, kFullSpeedCommand, 0.0, kFullSpeedCommand, 0.0}};
 
   auto translating_push = motion("motion_push_while_translating", 9.0);
-  translating_push.joy_segments = {{1.0, 5.0, kHalfSpeedCommand, 0.0, kHalfSpeedCommand, 0.0}};
-  translating_push.disturbances.push_back(SimulatorDisturbance{
+  translating_push.inputs.joy_segments = {{1.0, 5.0, kHalfSpeedCommand, 0.0, kHalfSpeedCommand, 0.0}};
+  translating_push.inputs.disturbances.push_back(SimulatorDisturbance{
       .kind = SimulatorDisturbanceKind::Step,
       .start_s = 3.0,
       .duration_s = 0.10,
@@ -453,8 +525,8 @@ std::vector<SimulatorScenario> tuning_motion_scenario_set(PhysicsProfile physics
   });
 
   auto signed_push = motion("motion_negative_push_while_translating", 9.0);
-  signed_push.joy_segments = {{1.0, 5.0, -kHalfSpeedCommand, 0.0, -kHalfSpeedCommand, 0.0}};
-  signed_push.disturbances.push_back(SimulatorDisturbance{
+  signed_push.inputs.joy_segments = {{1.0, 5.0, -kHalfSpeedCommand, 0.0, -kHalfSpeedCommand, 0.0}};
+  signed_push.inputs.disturbances.push_back(SimulatorDisturbance{
       .kind = SimulatorDisturbanceKind::Step,
       .start_s = 3.0,
       .duration_s = 0.10,
@@ -484,21 +556,21 @@ std::vector<SimulatorScenario> tuning_outer_motion_scenario_set(
   std::optional<SimulatorPhysics> fixed_outer_physics;
   if (cart_damping_override.has_value()) {
     fixed_outer_physics = BalancerSimulator::physics_for_profile(physics_profile);
-    fixed_outer_physics->cart_damping = std::max(0.0, *cart_damping_override);
+    fixed_outer_physics->body.cart_damping = std::max(0.0, *cart_damping_override);
   }
   const auto motion = [physics_profile, &fixed_outer_physics](std::string name,
                                                                double duration_s) {
     SimulatorScenario scenario;
     scenario.name = std::move(name);
     scenario.duration_s = duration_s;
-    scenario.physics_profile = physics_profile;
-    scenario.physics_override = fixed_outer_physics;
+    scenario.plant.profile = physics_profile;
+    scenario.plant.physics_override = fixed_outer_physics;
     return scenario;
   };
   const auto held = [&](std::string name, double target_mps, double duration_s,
                         double hold_duration_s) {
     auto scenario = motion(std::move(name), duration_s);
-    scenario.joy_segments = {{1.0, hold_duration_s, command_for_velocity(target_mps), 0.0,
+    scenario.inputs.joy_segments = {{1.0, hold_duration_s, command_for_velocity(target_mps), 0.0,
                               command_for_velocity(target_mps), 0.0}};
     return scenario;
   };
@@ -509,7 +581,7 @@ std::vector<SimulatorScenario> tuning_outer_motion_scenario_set(
   auto negative_010 = held("motion_target_neg_010_release", -0.10, 14.0, 6.0);
 
   auto reversal = motion("motion_target_reversal_pos010_neg010", 18.0);
-  reversal.joy_segments = {
+  reversal.inputs.joy_segments = {
       {1.0, 4.0, command_for_velocity(0.10), 0.0, command_for_velocity(0.10), 0.0},
       {9.0, 5.0, command_for_velocity(-0.10), 0.0, command_for_velocity(-0.10), 0.0},
   };
@@ -517,48 +589,48 @@ std::vector<SimulatorScenario> tuning_outer_motion_scenario_set(
   // Preserve the timing and command shape of the fixed behavioral drive/stop
   // surface, without changing the plant or its scenario assertions.
   auto drive_stop = motion("motion_fixed_drive_stop", 70.0);
-  drive_stop.physics_override = fixed_outer_physics;
-  drive_stop.joy_segments = {
+  drive_stop.plant.physics_override = fixed_outer_physics;
+  drive_stop.inputs.joy_segments = {
       {2.0, 12.0, 0.45, 0.0, 0.45, 0.0},
       {12.0, 2.0, -0.55, 0.0, -0.55, 0.0},
   };
 
   auto push_positive = held("motion_target_pos_005_push", 0.05, 12.0, 8.0);
-  push_positive.disturbances.push_back({
+  push_positive.inputs.disturbances.push_back({
       .kind = SimulatorDisturbanceKind::Step, .start_s = 4.0, .duration_s = 0.15,
       .force_n = 0.5});
   auto push_negative = held("motion_target_neg_005_push", -0.05, 12.0, 8.0);
-  push_negative.disturbances.push_back({
+  push_negative.inputs.disturbances.push_back({
       .kind = SimulatorDisturbanceKind::Step, .start_s = 4.0, .duration_s = 0.15,
       .force_n = -0.5});
 
   auto initial_015 = motion("motion_initial_velocity_pos1500", 18.0);
-  initial_015.physics_override = fixed_outer_physics;
-  initial_015.initial_velocity_mps = 1500.0 * Config::meters_per_step;
+  initial_015.plant.physics_override = fixed_outer_physics;
+  initial_015.plant.initial.velocity_mps = 1500.0 * Config::meters_per_step;
   auto initial_neg_015 = motion("motion_initial_velocity_neg1500", 18.0);
-  initial_neg_015.physics_override = fixed_outer_physics;
-  initial_neg_015.initial_velocity_mps = -1500.0 * Config::meters_per_step;
+  initial_neg_015.plant.physics_override = fixed_outer_physics;
+  initial_neg_015.plant.initial.velocity_mps = -1500.0 * Config::meters_per_step;
   auto initial_035 = motion("motion_initial_velocity_pos3500", 24.0);
-  initial_035.physics_override = fixed_outer_physics;
-  initial_035.initial_velocity_mps = 3500.0 * Config::meters_per_step;
+  initial_035.plant.physics_override = fixed_outer_physics;
+  initial_035.plant.initial.velocity_mps = 3500.0 * Config::meters_per_step;
   auto initial_neg_035 = motion("motion_initial_velocity_neg3500", 24.0);
-  initial_neg_035.physics_override = fixed_outer_physics;
-  initial_neg_035.initial_velocity_mps = -3500.0 * Config::meters_per_step;
+  initial_neg_035.plant.physics_override = fixed_outer_physics;
+  initial_neg_035.plant.initial.velocity_mps = -3500.0 * Config::meters_per_step;
 
   // Compact guards keep the motion optimizer from trading away the known
   // attitude envelope. They remain ordinary simulator scenarios and do not
   // alter any fixed behavioral assertion.
   auto neutral = motion("guard_neutral_balance", 8.0);
   auto pitch_pos_1 = motion("guard_pitch_pos1", 8.0);
-  pitch_pos_1.initial_pitch_deg = 1.0;
+  pitch_pos_1.plant.initial.pitch_deg = 1.0;
   auto pitch_neg_1 = motion("guard_pitch_neg1", 8.0);
-  pitch_neg_1.initial_pitch_deg = -1.0;
+  pitch_neg_1.plant.initial.pitch_deg = -1.0;
   auto pitch_pos_4 = motion("guard_pitch_pos4", 10.0);
-  pitch_pos_4.initial_pitch_deg = 4.0;
+  pitch_pos_4.plant.initial.pitch_deg = 4.0;
   auto pitch_neg_4 = motion("guard_pitch_neg4", 10.0);
-  pitch_neg_4.initial_pitch_deg = -4.0;
+  pitch_neg_4.plant.initial.pitch_deg = -4.0;
   auto guard_push = motion("guard_push_recovery", 12.0);
-  guard_push.disturbances.push_back({
+  guard_push.inputs.disturbances.push_back({
       .kind = SimulatorDisturbanceKind::Step, .start_s = 3.0, .duration_s = 0.15,
       .force_n = 0.5});
 
@@ -585,21 +657,21 @@ std::vector<SimulatorScenario> tuning_leaky_integral_scenario_set(
   std::optional<SimulatorPhysics> fixed_outer_physics;
   if (cart_damping_override.has_value()) {
     fixed_outer_physics = BalancerSimulator::physics_for_profile(physics_profile);
-    fixed_outer_physics->cart_damping = std::max(0.0, *cart_damping_override);
+    fixed_outer_physics->body.cart_damping = std::max(0.0, *cart_damping_override);
   }
   const auto motion = [physics_profile, &fixed_outer_physics](std::string name,
                                                                double duration_s) {
     SimulatorScenario scenario;
     scenario.name = std::move(name);
     scenario.duration_s = duration_s;
-    scenario.physics_profile = physics_profile;
-    scenario.physics_override = fixed_outer_physics;
+    scenario.plant.profile = physics_profile;
+    scenario.plant.physics_override = fixed_outer_physics;
     return scenario;
   };
   const auto held = [&](std::string name, double target_mps, double duration_s,
                         double hold_duration_s) {
     auto scenario = motion(std::move(name), duration_s);
-    scenario.joy_segments = {{1.0, hold_duration_s, command_for_velocity(target_mps), 0.0,
+    scenario.inputs.joy_segments = {{1.0, hold_duration_s, command_for_velocity(target_mps), 0.0,
                               command_for_velocity(target_mps), 0.0}};
     return scenario;
   };
@@ -612,36 +684,36 @@ std::vector<SimulatorScenario> tuning_leaky_integral_scenario_set(
   auto long_negative = held("motion_pi_long_neg005_hold_release", -0.05, 28.0, 20.0);
 
   auto reversal = motion("motion_pi_reversal_pos010_neg010", 24.0);
-  reversal.joy_segments = {
+  reversal.inputs.joy_segments = {
       {1.0, 6.0, command_for_velocity(0.10), 0.0, command_for_velocity(0.10), 0.0},
       {11.0, 7.0, command_for_velocity(-0.10), 0.0, command_for_velocity(-0.10), 0.0},
   };
   auto reverse_reversal = motion("motion_pi_reversal_neg010_pos010", 24.0);
-  reverse_reversal.joy_segments = {
+  reverse_reversal.inputs.joy_segments = {
       {1.0, 6.0, command_for_velocity(-0.10), 0.0, command_for_velocity(-0.10), 0.0},
       {11.0, 7.0, command_for_velocity(0.10), 0.0, command_for_velocity(0.10), 0.0},
   };
 
   auto push_positive = held("motion_pi_pos005_push", 0.05, 14.0, 10.0);
-  push_positive.disturbances.push_back({
+  push_positive.inputs.disturbances.push_back({
       .kind = SimulatorDisturbanceKind::Step, .start_s = 4.0, .duration_s = 0.15,
       .force_n = 0.5});
   auto push_negative = held("motion_pi_neg005_push", -0.05, 14.0, 10.0);
-  push_negative.disturbances.push_back({
+  push_negative.inputs.disturbances.push_back({
       .kind = SimulatorDisturbanceKind::Step, .start_s = 4.0, .duration_s = 0.15,
       .force_n = -0.5});
 
   auto neutral = motion("guard_pi_neutral_balance", 8.0);
   auto pitch_pos_1 = motion("guard_pi_pitch_pos1", 8.0);
-  pitch_pos_1.initial_pitch_deg = 1.0;
+  pitch_pos_1.plant.initial.pitch_deg = 1.0;
   auto pitch_neg_1 = motion("guard_pi_pitch_neg1", 8.0);
-  pitch_neg_1.initial_pitch_deg = -1.0;
+  pitch_neg_1.plant.initial.pitch_deg = -1.0;
   auto pitch_pos_4 = motion("guard_pi_pitch_pos4", 10.0);
-  pitch_pos_4.initial_pitch_deg = 4.0;
+  pitch_pos_4.plant.initial.pitch_deg = 4.0;
   auto pitch_neg_4 = motion("guard_pi_pitch_neg4", 10.0);
-  pitch_neg_4.initial_pitch_deg = -4.0;
+  pitch_neg_4.plant.initial.pitch_deg = -4.0;
   auto guard_push = motion("guard_pi_push_recovery", 12.0);
-  guard_push.disturbances.push_back({
+  guard_push.inputs.disturbances.push_back({
       .kind = SimulatorDisturbanceKind::Step, .start_s = 3.0, .duration_s = 0.15,
       .force_n = 0.5});
 
@@ -660,15 +732,15 @@ std::vector<SimulatorScenario> tuning_distance_scenario_set(
   std::optional<SimulatorPhysics> physics;
   if (cart_damping_override.has_value()) {
     physics = BalancerSimulator::physics_for_profile(physics_profile);
-    physics->cart_damping = std::max(0.0, *cart_damping_override);
+    physics->body.cart_damping = std::max(0.0, *cart_damping_override);
   }
 
   SimulatorScenario scenario;
   scenario.name = "distance_full_forward_then_stop";
   scenario.duration_s = 8.0;
-  scenario.physics_profile = physics_profile;
-  scenario.physics_override = physics;
-  scenario.joy_segments = {
+  scenario.plant.profile = physics_profile;
+  scenario.plant.physics_override = physics;
+  scenario.inputs.joy_segments = {
       SimulatorJoySegment{.start_s = 1.0,
                            .duration_s = 5.0,
                            .forward = 1.0,
@@ -688,15 +760,15 @@ std::vector<SimulatorScenario> tuning_speed_envelope_scenario_set(
   std::optional<SimulatorPhysics> physics;
   if (cart_damping_override.has_value()) {
     physics = BalancerSimulator::physics_for_profile(physics_profile);
-    physics->cart_damping = std::max(0.0, *cart_damping_override);
+    physics->body.cart_damping = std::max(0.0, *cart_damping_override);
   }
 
   SimulatorScenario scenario;
   scenario.name = "speed_envelope_05mps_ramp_hold_stop";
   scenario.duration_s = 28.0;
-  scenario.physics_profile = physics_profile;
-  scenario.physics_override = physics;
-  scenario.joy_segments = {
+  scenario.plant.profile = physics_profile;
+  scenario.plant.physics_override = physics;
+  scenario.inputs.joy_segments = {
       SimulatorJoySegment{.start_s = 1.0,
                            .duration_s = 2.0,
                            .forward = 0.0,
@@ -724,8 +796,8 @@ std::vector<SimulatorScenario> tuning_trim_scenario_set(PhysicsProfile physics_p
     SimulatorScenario scenario;
     scenario.name = std::move(name);
     scenario.duration_s = 15.0;
-    scenario.com_angle_offset_rad = offset_rad;
-    scenario.physics_profile = physics_profile;
+    scenario.plant.com_angle_offset_rad = offset_rad;
+    scenario.plant.profile = physics_profile;
     return scenario;
   };
   return {trim("tuning_trim_pos", 0.002), trim("tuning_trim_neg", -0.002)};

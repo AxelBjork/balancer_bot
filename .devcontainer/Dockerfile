@@ -28,7 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     bison \
     build-essential \
     flex \
-    linux-libc-dev=5.15.0-186.196 \
+    linux-libc-dev \
     xz-utils \
     && rm -rf /var/lib/apt/lists/*
 

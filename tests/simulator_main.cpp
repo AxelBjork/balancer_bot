@@ -476,52 +476,74 @@ class SimulatorService {
       scenario = transfer_scenarios[request.transfer_scenario_index];
     } else {
       scenario.name = "udp_run_" + std::to_string(request.run_id);
-      scenario.physics_profile = profile;
+      scenario.plant.profile = profile;
       scenario.duration_s = request.duration_s;
-      scenario.initial_pitch_deg = request.initial_pitch_deg;
-      scenario.initial_pitch_rate_dps = request.initial_pitch_rate_dps;
-      scenario.initial_velocity_mps = request.initial_velocity_mps;
-      scenario.com_angle_offset_rad = request.com_angle_offset_rad;
-      scenario.total_mass_scale = request.total_mass_scale;
-      scenario.pitch_inertia_scale = request.pitch_inertia_scale;
-      // The low-frequency mass variation is a correlated mechanical case:
-      // total mass and first mass moment change together so the COM height is
-      // not accidentally moved by a request that only intended to vary mass.
-      scenario.first_mass_moment_scale = request.total_mass_scale;
-      if (request.has_physics_override != 0) {
+      scenario.plant.initial.pitch_deg = request.initial_pitch_deg;
+      scenario.plant.initial.pitch_rate_dps = request.initial_pitch_rate_dps;
+      scenario.plant.initial.velocity_mps = request.initial_velocity_mps;
+      scenario.plant.com_angle_offset_rad = request.com_angle_offset_rad;
+      scenario.plant.mass_scale.total_mass = request.total_mass_scale;
+      scenario.plant.mass_scale.pitch_inertia = request.pitch_inertia_scale;
+      // Preserve the historical correlated-mass default while allowing a SIL
+      // scenario to describe a physical ballast location independently.
+      scenario.plant.mass_scale.first_mass_moment =
+          std::isfinite(request.first_mass_moment_scale) &&
+                  request.first_mass_moment_scale > 0.0
+              ? request.first_mass_moment_scale
+              : request.total_mass_scale;
+      const bool has_electrical_override =
+          (std::isfinite(request.stepper_current_limit_a) &&
+           request.stepper_current_limit_a > 0.0) ||
+          (std::isfinite(request.stepper_bus_voltage_v) &&
+           request.stepper_bus_voltage_v > 0.0);
+      if (request.has_physics_override != 0 || has_electrical_override) {
         SimulatorPhysics physics = BalancerSimulator::physics_for_profile(profile);
-        if (request.motor_max_force_n > 0.0) physics.max_force_n = request.motor_max_force_n;
-        physics.no_load_speed_mps = request.motor_no_load_speed_mps;
-        physics.motor_velocity_damping = request.motor_velocity_damping;
-        physics.motor_tau_s = request.motor_tau_s;
-        physics.traction_coefficient = request.traction_coefficient;
-        physics.pitch_damping = request.pitch_damping;
-        physics.cart_damping = request.cart_damping;
-        physics.phase_error_limit_steps = request.phase_error_limit_steps;
-        physics.tire_stiffness_n_per_m = request.tire_stiffness_n_per_m;
-        physics.tire_damping_n_s_per_m = request.tire_damping_n_s_per_m;
-        physics.wheel_equivalent_mass_kg = request.wheel_equivalent_mass_kg;
-        scenario.physics_override = physics;
+        if (request.has_physics_override != 0) {
+          if (request.motor_max_force_n > 0.0) physics.force.max_force_n = request.motor_max_force_n;
+          physics.force.no_load_speed_mps = request.motor_no_load_speed_mps;
+          physics.force.motor_velocity_damping = request.motor_velocity_damping;
+          physics.force.motor_tau_s = request.motor_tau_s;
+          physics.contact.traction_coefficient = request.traction_coefficient;
+          physics.body.pitch_damping = request.pitch_damping;
+          physics.body.cart_damping = request.cart_damping;
+          physics.force.phase_error_limit_steps = request.phase_error_limit_steps;
+          physics.force.tire_stiffness_n_per_m = request.tire_stiffness_n_per_m;
+          physics.force.tire_damping_n_s_per_m = request.tire_damping_n_s_per_m;
+          physics.force.wheel_equivalent_mass_kg = request.wheel_equivalent_mass_kg;
+        }
+        if (std::isfinite(request.stepper_current_limit_a) &&
+            request.stepper_current_limit_a > 0.0) {
+          physics.stepper.current_limit_a = request.stepper_current_limit_a;
+        }
+        if (std::isfinite(request.stepper_bus_voltage_v) &&
+            request.stepper_bus_voltage_v > 0.0) {
+          physics.stepper.bus_voltage_v = request.stepper_bus_voltage_v;
+        }
+        scenario.plant.physics_override = physics;
       }
-      scenario.imu_pitch_lag_s = request.imu_pitch_lag_s;
-      scenario.imu_noise_seed = request.imu_noise_seed;
-      scenario.accel_noise_std_mps2 = request.accel_noise_std_mps2;
-      scenario.gyro_noise_std_rad_s = request.gyro_noise_std_rad_s;
-      scenario.imu_timestamp_jitter_us = request.imu_timestamp_jitter_us;
-      scenario.imu_sample_loss_rate = request.imu_sample_loss_rate;
-      scenario.accel_bias_mps2 = request.accel_bias_mps2;
-      scenario.gyro_bias_rad_s = request.gyro_bias_rad_s;
-      scenario.velocity_estimator_bias_mps = request.velocity_estimator_bias_mps;
-      scenario.velocity_estimator_bias_drift_mps_per_s =
+      scenario.imu.transport_delay_s = request.imu_pitch_lag_s;
+      scenario.imu.noise_seed = request.imu_noise_seed;
+      scenario.imu.accel_noise_std_mps2 = request.accel_noise_std_mps2;
+      scenario.imu.gyro_noise_std_rad_s = request.gyro_noise_std_rad_s;
+      scenario.imu.timestamp_jitter_us = request.imu_timestamp_jitter_us;
+      scenario.imu.sample_loss_rate = request.imu_sample_loss_rate;
+      scenario.imu.accel_bias_mps2 = request.accel_bias_mps2;
+      scenario.imu.gyro_bias_rad_s = request.gyro_bias_rad_s;
+      scenario.feedback.bias_mps = request.velocity_estimator_bias_mps;
+      scenario.feedback.bias_drift_mps_per_s =
           request.velocity_estimator_bias_drift_mps_per_s;
-      scenario.velocity_estimator_scale = request.velocity_estimator_scale;
-      scenario.velocity_estimator_latency_s = request.velocity_estimator_latency_s;
+      scenario.feedback.scale = request.velocity_estimator_scale;
+      scenario.feedback.latency_s = request.velocity_estimator_latency_s;
+      scenario.plant.brace.enabled = request.brace_enabled != 0;
+      scenario.plant.brace.pitch_deg = request.brace_pitch_deg;
+      scenario.plant.brace.stiffness_nm_per_rad = request.brace_stiffness_nm_per_rad;
+      scenario.plant.brace.damping_nm_s_per_rad = request.brace_damping_nm_s_per_rad;
       for (std::size_t i = 0; i < request.disturbances.size(); ++i) {
         const auto& wire = request.disturbances[i];
         SimulatorDisturbanceKind kind = SimulatorDisturbanceKind::Step;
         if (wire.kind == ipc::kSimDisturbanceRamp) kind = SimulatorDisturbanceKind::Ramp;
         if (wire.kind == ipc::kSimDisturbanceHoldBias) kind = SimulatorDisturbanceKind::HoldBias;
-        scenario.disturbances.push_back(SimulatorDisturbance{
+        scenario.inputs.disturbances.push_back(SimulatorDisturbance{
             .kind = kind,
             .start_s = wire.start_s,
             .duration_s = wire.duration_s,
@@ -533,7 +555,7 @@ class SimulatorService {
       }
       for (const auto& wire : request.joy_segments) {
         if (wire.duration_s <= 0.0) continue;
-        scenario.joy_segments.push_back(SimulatorJoySegment{
+        scenario.inputs.joy_segments.push_back(SimulatorJoySegment{
             .start_s = wire.start_s,
             .duration_s = wire.duration_s,
             .forward = wire.forward,
@@ -542,19 +564,13 @@ class SimulatorService {
             .turn_end = wire.turn_end,
         });
       }
-      for (const auto& wire : request.pitch_authority_segments) {
-        if (wire.duration_s <= 0.0) continue;
-        scenario.pitch_authority_segments.push_back(SimulatorPitchAuthoritySegment{
+      for (const auto& wire : request.brace_rest_events) {
+        if (wire.start_s <= 0.0) continue;
+        scenario.inputs.brace_rest_events.push_back(SimulatorBraceRestEvent{
             .start_s = wire.start_s,
-            .duration_s = wire.duration_s,
-            .target_deg = wire.target_deg,
-            .com_trim_deg = wire.com_trim_deg,
+            .pitch_deg = wire.pitch_deg,
         });
       }
-      scenario.pitch_authority_refresh_dropout_start_s =
-          request.pitch_authority_refresh_dropout_start_s;
-      scenario.pitch_authority_refresh_dropout_duration_s =
-          request.pitch_authority_refresh_dropout_duration_s;
     }
 
     endpoint_.clear_send_failure();
@@ -745,7 +761,6 @@ class SimulatorService {
     system.active_velocity_pitch_limit_deg =
         static_cast<float>(row.active_velocity_pitch_limit_deg);
     system.active_accel_lpf_hz = static_cast<float>(row.active_accel_lpf_hz);
-    system.active_gyro_lpf_hz = static_cast<float>(row.active_gyro_lpf_hz);
     system.active_gyro_derivative_lpf_hz = static_cast<float>(row.active_gyro_derivative_lpf_hz);
     system.active_config_generation = row.active_config_generation;
     system.velocity_pitch_request_unclamped_deg =
@@ -758,18 +773,6 @@ class SimulatorService {
     system.trim_trusted = row.trim_trusted > 0.5;
     system.trim_learning_allowed = row.trim_learning_allowed > 0.5;
     system.pitch_target_limit_reason = static_cast<uint8_t>(row.pitch_target_limit_reason);
-    system.pitch_authority_diagnostic_active =
-        row.pitch_authority_diagnostic_active > 0.5;
-    system.pitch_authority_diagnostic_target_deg =
-        static_cast<float>(row.pitch_authority_diagnostic_target_deg);
-    system.pitch_authority_diagnostic_com_trim_deg =
-        static_cast<float>(row.pitch_authority_diagnostic_com_trim_deg);
-    system.pitch_authority_diagnostic_remaining_s =
-        static_cast<float>(row.pitch_authority_diagnostic_remaining_s);
-    system.pitch_authority_diagnostic_request_id =
-        static_cast<uint32_t>(row.pitch_authority_diagnostic_request_id);
-    system.pitch_authority_diagnostic_command_age_ms =
-        static_cast<float>(row.pitch_authority_diagnostic_command_age_ms);
     system.command_saturated = row.command_saturated != 0.0;
     system.actuator_fault = row.actuator_fault != 0.0;
     system.trim_learning_enabled = row.trim_learning_enabled != 0.0 ? 1u : 0u;
@@ -806,22 +809,52 @@ class SimulatorService {
     payload.total_mass_scale = static_cast<float>(row.total_mass_scale);
     payload.pitch_inertia_scale = static_cast<float>(row.pitch_inertia_scale);
     const auto& physics = run.engine.simulator().physics();
-    payload.motor_max_force_n = static_cast<float>(physics.max_force_n);
-    payload.motor_no_load_speed_mps = static_cast<float>(physics.no_load_speed_mps);
-    payload.motor_velocity_damping = static_cast<float>(physics.motor_velocity_damping);
-    payload.motor_tau_s = static_cast<float>(physics.motor_tau_s);
-    payload.traction_coefficient = static_cast<float>(physics.traction_coefficient);
-    payload.pitch_damping = static_cast<float>(physics.pitch_damping);
-    payload.cart_damping = static_cast<float>(physics.cart_damping);
-    payload.phase_error_limit_steps = static_cast<float>(physics.phase_error_limit_steps);
-    payload.tire_stiffness_n_per_m = static_cast<float>(physics.tire_stiffness_n_per_m);
-    payload.tire_damping_n_s_per_m = static_cast<float>(physics.tire_damping_n_s_per_m);
-    payload.wheel_equivalent_mass_kg = static_cast<float>(physics.wheel_equivalent_mass_kg);
+    payload.motor_max_force_n = static_cast<float>(physics.force.max_force_n);
+    payload.motor_no_load_speed_mps = static_cast<float>(physics.force.no_load_speed_mps);
+    payload.motor_velocity_damping = static_cast<float>(physics.force.motor_velocity_damping);
+    payload.motor_tau_s = static_cast<float>(physics.force.motor_tau_s);
+    payload.traction_coefficient = static_cast<float>(physics.contact.traction_coefficient);
+    payload.pitch_damping = static_cast<float>(physics.body.pitch_damping);
+    payload.cart_damping = static_cast<float>(physics.body.cart_damping);
+    payload.phase_error_limit_steps = static_cast<float>(physics.force.phase_error_limit_steps);
+    payload.tire_stiffness_n_per_m = static_cast<float>(physics.force.tire_stiffness_n_per_m);
+    payload.tire_damping_n_s_per_m = static_cast<float>(physics.force.tire_damping_n_s_per_m);
+    payload.wheel_equivalent_mass_kg = static_cast<float>(physics.force.wheel_equivalent_mass_kg);
     payload.emitted_step_velocity_sps = static_cast<float>(row.emitted_step_velocity_sps);
     payload.synthetic_estimator_velocity_sps =
         static_cast<float>(row.synthetic_estimator_velocity_sps);
     payload.controller_feedback_velocity_sps =
         static_cast<float>(row.controller_feedback_velocity_sps);
+    payload.brace_enabled = row.brace_enabled > 0.5;
+    payload.brace_contact_active = row.brace_contact_active > 0.5;
+    payload.brace_reserved = 0;
+    payload.brace_pitch_deg = static_cast<float>(row.brace_pitch_deg);
+    payload.brace_penetration_deg = static_cast<float>(row.brace_penetration_deg);
+    payload.brace_torque_nm = static_cast<float>(row.brace_torque_nm);
+    payload.recovery_command_active = row.recovery_command_active > 0.5;
+    payload.fallover_inhibited = row.fallover_inhibited > 0.5;
+    payload.recovery_reserved = 0;
+    payload.first_mass_moment_scale =
+        static_cast<float>(run.scenario.plant.mass_scale.first_mass_moment);
+    payload.stepper_current_limit_a =
+        static_cast<float>(physics.stepper.current_limit_a);
+    payload.stepper_bus_voltage_v =
+        static_cast<float>(physics.stepper.bus_voltage_v);
+    payload.stepper_traction_utilization =
+        static_cast<float>(row.stepper_traction_utilization);
+    payload.stepper_accumulated_slip_distance_m =
+        static_cast<float>(row.stepper_accumulated_slip_distance_m);
+    payload.stepper_summed_torque_nm =
+        static_cast<float>(row.stepper_summed_torque_nm);
+    payload.stepper_accumulated_cycle_slips_left = static_cast<uint32_t>(
+        row.stepper_accumulated_electrical_cycle_slips_left);
+    payload.stepper_accumulated_cycle_slips_right = static_cast<uint32_t>(
+        row.stepper_accumulated_electrical_cycle_slips_right);
+    payload.stepper_voltage_saturated_left =
+        row.stepper_voltage_saturated_left > 0.5;
+    payload.stepper_voltage_saturated_right =
+        row.stepper_voltage_saturated_right > 0.5;
+    payload.stepper_recovery_reserved = 0;
     if (!endpoint_.send(active_peer_, MsgId::SimulatorTelemetry, payload,
                         simulator::SimulatorTxKind::Telemetry)) {
       run.telemetry_transport_failure = true;
@@ -921,49 +954,53 @@ void print_transfer_catalog_json() {
   std::cout << std::setprecision(17) << '[';
   for (size_t index = 0; index < scenarios.size(); ++index) {
     const auto& scenario = scenarios[index];
-    const auto physics = scenario.physics_override.value_or(
-        BalancerSimulator::physics_for_profile(scenario.physics_profile));
+    const auto physics = scenario.plant.physics_override.value_or(
+        BalancerSimulator::physics_for_profile(scenario.plant.profile));
     if (index != 0) std::cout << ',';
     std::cout << "{\"name\":\"" << scenario.name << "\""
               << ",\"physics_profile\":\"" << BalancerSimulator::profile_name(
-                     scenario.physics_profile)
+                     scenario.plant.profile)
               << "\""
               << ",\"duration_s\":" << scenario.duration_s
-              << ",\"initial_pitch_deg\":" << scenario.initial_pitch_deg
-              << ",\"com_angle_offset_rad\":" << scenario.com_angle_offset_rad
-              << ",\"total_mass_scale\":" << scenario.total_mass_scale
-              << ",\"pitch_inertia_scale\":" << scenario.pitch_inertia_scale
-              << ",\"imu_pitch_lag_s\":" << scenario.imu_pitch_lag_s
-              << ",\"imu_noise_seed\":" << scenario.imu_noise_seed
-              << ",\"accel_noise_std_mps2\":" << scenario.accel_noise_std_mps2
-              << ",\"gyro_noise_std_rad_s\":" << scenario.gyro_noise_std_rad_s
-              << ",\"imu_timestamp_jitter_us\":" << scenario.imu_timestamp_jitter_us
-              << ",\"imu_sample_loss_rate\":" << scenario.imu_sample_loss_rate
-              << ",\"accel_bias_mps2\":[" << scenario.accel_bias_mps2[0] << ','
-              << scenario.accel_bias_mps2[1] << ',' << scenario.accel_bias_mps2[2] << ']'
-              << ",\"gyro_bias_rad_s\":[" << scenario.gyro_bias_rad_s[0] << ','
-              << scenario.gyro_bias_rad_s[1] << ',' << scenario.gyro_bias_rad_s[2] << ']'
-              << ",\"physics\":{\"motor_max_force_n\":" << physics.max_force_n
-              << ",\"motor_no_load_speed_mps\":" << physics.no_load_speed_mps
-              << ",\"motor_velocity_damping\":" << physics.motor_velocity_damping
-              << ",\"motor_tau_s\":" << physics.motor_tau_s
-              << ",\"direct_force_per_sps\":" << physics.direct_force_per_sps
-              << ",\"command_delay_s\":" << physics.command_delay_s
+              << ",\"initial_pitch_deg\":" << scenario.plant.initial.pitch_deg
+              << ",\"com_angle_offset_rad\":" << scenario.plant.com_angle_offset_rad
+              << ",\"total_mass_scale\":" << scenario.plant.mass_scale.total_mass
+              << ",\"pitch_inertia_scale\":" << scenario.plant.mass_scale.pitch_inertia
+              << ",\"imu_pitch_lag_s\":" << scenario.imu.transport_delay_s
+              << ",\"imu_noise_seed\":" << scenario.imu.noise_seed
+              << ",\"accel_noise_std_mps2\":" << scenario.imu.accel_noise_std_mps2
+              << ",\"gyro_noise_std_rad_s\":" << scenario.imu.gyro_noise_std_rad_s
+              << ",\"imu_timestamp_jitter_us\":" << scenario.imu.timestamp_jitter_us
+              << ",\"imu_sample_loss_rate\":" << scenario.imu.sample_loss_rate
+              << ",\"accel_bias_mps2\":[" << scenario.imu.accel_bias_mps2[0] << ','
+              << scenario.imu.accel_bias_mps2[1] << ',' << scenario.imu.accel_bias_mps2[2] << ']'
+              << ",\"gyro_bias_rad_s\":[" << scenario.imu.gyro_bias_rad_s[0] << ','
+              << scenario.imu.gyro_bias_rad_s[1] << ',' << scenario.imu.gyro_bias_rad_s[2] << ']'
+              << ",\"physics\":{\"motor_max_force_n\":" << physics.force.max_force_n
+              << ",\"motor_no_load_speed_mps\":" << physics.force.no_load_speed_mps
+              << ",\"motor_velocity_damping\":" << physics.force.motor_velocity_damping
+              << ",\"motor_tau_s\":" << physics.force.motor_tau_s
+              << ",\"direct_force_per_sps\":" << physics.force.direct_force_per_sps
+              << ",\"command_delay_s\":" << physics.force.command_delay_s
               << ",\"speed_dependent_force_limit\":"
-              << (physics.speed_dependent_force_limit ? "true" : "false")
+              << (physics.force.speed_dependent_force_limit ? "true" : "false")
               << ",\"force_from_velocity_error\":"
-              << (physics.force_from_velocity_error ? "true" : "false")
-              << ",\"traction_coefficient\":" << physics.traction_coefficient
-              << ",\"pitch_damping\":" << physics.pitch_damping
-              << ",\"cart_damping\":" << physics.cart_damping
-              << ",\"phase_error_limit_steps\":" << physics.phase_error_limit_steps
-              << ",\"tire_stiffness_n_per_m\":" << physics.tire_stiffness_n_per_m
-              << ",\"tire_damping_n_s_per_m\":" << physics.tire_damping_n_s_per_m
-              << ",\"wheel_equivalent_mass_kg\":" << physics.wheel_equivalent_mass_kg
+              << (physics.force.force_from_velocity_error ? "true" : "false")
+              << ",\"traction_coefficient\":" << physics.contact.traction_coefficient
+              << ",\"pitch_damping\":" << physics.body.pitch_damping
+              << ",\"cart_damping\":" << physics.body.cart_damping
+              << ",\"rolling_resistance_force_n\":"
+              << physics.contact.rolling_resistance_force_n
+              << ",\"static_breakaway_force_n\":"
+              << physics.contact.static_breakaway_force_n
+              << ",\"phase_error_limit_steps\":" << physics.force.phase_error_limit_steps
+              << ",\"tire_stiffness_n_per_m\":" << physics.force.tire_stiffness_n_per_m
+              << ",\"tire_damping_n_s_per_m\":" << physics.force.tire_damping_n_s_per_m
+              << ",\"wheel_equivalent_mass_kg\":" << physics.force.wheel_equivalent_mass_kg
               << "},\"disturbances\":[";
-    for (size_t disturbance_index = 0; disturbance_index < scenario.disturbances.size();
+    for (size_t disturbance_index = 0; disturbance_index < scenario.inputs.disturbances.size();
          ++disturbance_index) {
-      const auto& disturbance = scenario.disturbances[disturbance_index];
+      const auto& disturbance = scenario.inputs.disturbances[disturbance_index];
       if (disturbance_index != 0) std::cout << ',';
       std::cout << "{\"kind\":" << static_cast<int>(disturbance.kind)
                 << ",\"start_s\":" << disturbance.start_s
@@ -974,8 +1011,8 @@ void print_transfer_catalog_json() {
                 << ",\"com_bias_rad_end\":" << disturbance.com_bias_rad_end << '}';
     }
     std::cout << "],\"joy_segments\":[";
-    for (size_t joy_index = 0; joy_index < scenario.joy_segments.size(); ++joy_index) {
-      const auto& joy = scenario.joy_segments[joy_index];
+    for (size_t joy_index = 0; joy_index < scenario.inputs.joy_segments.size(); ++joy_index) {
+      const auto& joy = scenario.inputs.joy_segments[joy_index];
       if (joy_index != 0) std::cout << ',';
       std::cout << "{\"start_s\":" << joy.start_s << ",\"duration_s\":" << joy.duration_s
                 << ",\"forward\":" << joy.forward << ",\"turn\":" << joy.turn

@@ -9,79 +9,7 @@
 
 #include "services/control/rate_controller_core.h"
 #include "simulator/balancer_simulator.h"
-
-enum class SimulatorDisturbanceKind : uint8_t {
-  Step = 0,
-  Ramp = 1,
-  HoldBias = 2,
-};
-
-struct SimulatorDisturbance {
-  SimulatorDisturbanceKind kind = SimulatorDisturbanceKind::Step;
-  double start_s = 0.0;
-  double duration_s = 0.0;
-  double force_n = 0.0;
-  double com_bias_rad = 0.0;
-  double force_n_end = 0.0;
-  double com_bias_rad_end = 0.0;
-};
-
-struct SimulatorJoySegment {
-  double start_s = 0.0;
-  double duration_s = 0.0;
-  double forward = 0.0;
-  double turn = 0.0;
-  double forward_end = 0.0;
-  double turn_end = 0.0;
-};
-
-struct SimulatorPitchAuthoritySegment {
-  double start_s = 0.0;
-  double duration_s = 0.0;
-  double target_deg = 0.0;
-  double com_trim_deg = 0.0;
-};
-
-struct SimulatorScenario {
-  std::string name;
-  double initial_pitch_deg = 0.0;
-  // Simulator-only estimator fixture. Zero preserves normal startup, where
-  // the first gravity sample seeds fused pitch at zero.
-  double initial_fused_pitch_deg = 0.0;
-  double initial_pitch_rate_dps = 0.0;
-  double initial_velocity_mps = 0.0;
-  double com_angle_offset_rad = 0.0;
-  double duration_s = 5.0;
-  PhysicsProfile physics_profile = PhysicsProfile::Simplified;
-  std::optional<SimulatorPhysics> physics_override;
-  std::vector<SimulatorDisturbance> disturbances;
-  std::vector<SimulatorJoySegment> joy_segments;
-  std::vector<SimulatorPitchAuthoritySegment> pitch_authority_segments;
-  double pitch_authority_refresh_dropout_start_s = 0.0;
-  double pitch_authority_refresh_dropout_duration_s = 0.0;
-  double total_mass_scale = 1.0;
-  double pitch_inertia_scale = 1.0;
-  double first_mass_moment_scale = 1.0;
-  // Additional transport delay after sampling; production estimator filter
-  // latency is already present through ImuService and is not included here.
-  double imu_pitch_lag_s = 0.0;
-  uint32_t imu_noise_seed = 0;
-  double accel_noise_std_mps2 = 0.0;
-  double gyro_noise_std_rad_s = 0.0;
-  // Deterministic sensor-path disturbance for offline controller sensitivity
-  // tests. These are not part of the simulator wire request or production
-  // hardware model.
-  double gyro_pitch_disturbance_frequency_hz = 0.0;
-  double gyro_pitch_disturbance_amplitude_rad_s = 0.0;
-  double imu_timestamp_jitter_us = 0.0;
-  double imu_sample_loss_rate = 0.0;
-  std::array<double, 3> accel_bias_mps2{};
-  std::array<double, 3> gyro_bias_rad_s{};
-  double velocity_estimator_bias_mps = 0.0;
-  double velocity_estimator_bias_drift_mps_per_s = 0.0;
-  double velocity_estimator_scale = 1.0;
-  double velocity_estimator_latency_s = 0.0;
-};
+#include "simulator/simulator_scenario.h"
 
 struct SimulatorTimelineRow {
   double sim_time_s = 0.0;
@@ -104,6 +32,7 @@ struct SimulatorTimelineRow {
   double com_trim_deg = 0.0;
   double user_velocity_mps = 0.0;
   double reference_velocity_mps = 0.0;
+  double velocity_feedback_reference_mps = 0.0;
   double reference_acceleration_mps2 = 0.0;
   double reference_jerk_mps3 = 0.0;
   double velocity_feedback_estimate_mps = 0.0;
@@ -141,11 +70,14 @@ struct SimulatorTimelineRow {
   double velocity_integral_limited = 0.0;
   double velocity_anti_windup_active = 0.0;
   double trim_learning_enabled = 0.0;
-  uint32_t trim_learning_block_reason = ComTrimLearningBlockFault;
+  uint32_t trim_learning_block_reason = 0;
   double pitch_error_deg = 0.0;
   double pitch_feedback_sps = 0.0;
   double pitch_rate_feedback_sps = 0.0;
   double pitch_accel_feedback_sps = 0.0;
+  double drive_feedforward_sps = 0.0;
+  double balance_correction_sps = 0.0;
+  double common_unclamped_sps = 0.0;
   double velocity_pitch_target_deg = 0.0;
   double balance_unclamped_sps = 0.0;
   double active_pitch_gain_sps_per_rad = 0.0;
@@ -158,7 +90,6 @@ struct SimulatorTimelineRow {
   double active_com_trim_limit_deg = 0.0;
   double active_velocity_pitch_limit_deg = 0.0;
   double active_accel_lpf_hz = 0.0;
-  double active_gyro_lpf_hz = 0.0;
   double active_gyro_derivative_lpf_hz = 0.0;
   uint64_t active_config_generation = 0;
   double velocity_pitch_request_unclamped_deg = 0.0;
@@ -169,12 +100,6 @@ struct SimulatorTimelineRow {
   double trim_trusted = 0.0;
   double trim_learning_allowed = 0.0;
   double trim_quiet_rate_rms_dps = 0.0;
-  double pitch_authority_diagnostic_active = 0.0;
-  double pitch_authority_diagnostic_target_deg = 0.0;
-  double pitch_authority_diagnostic_com_trim_deg = 0.0;
-  double pitch_authority_diagnostic_remaining_s = 0.0;
-  double pitch_authority_diagnostic_request_id = 0.0;
-  double pitch_authority_diagnostic_command_age_ms = 0.0;
   double completed_step_acceleration_sps2 = 0.0;
   double actuator_fault = 0.0;
   double motor_update_dt_ms = 0.0;
@@ -240,6 +165,38 @@ struct SimulatorTimelineRow {
   double stepper_summed_torque_nm = 0.0;
   double stepper_actual_wheel_velocity_mps = 0.0;
   double stepper_chassis_velocity_mps = 0.0;
+  double stepper_wheel_surface_velocity_mps = 0.0;
+  double stepper_wheel_angle_left_rad = 0.0;
+  double stepper_wheel_angle_right_rad = 0.0;
+  double stepper_wheel_angular_velocity_left_rad_s = 0.0;
+  double stepper_wheel_angular_velocity_right_rad_s = 0.0;
+  double stepper_chassis_ground_velocity_mps = 0.0;
+  double stepper_slip_velocity_mps = 0.0;
+  double stepper_accumulated_slip_distance_m = 0.0;
+  double stepper_wheel_acceleration_mps2 = 0.0;
+  double stepper_requested_contact_force_n = 0.0;
+  double stepper_actual_contact_force_n = 0.0;
+  double stepper_traction_limit_n = 0.0;
+  double stepper_traction_utilization = 0.0;
+  double stepper_requested_contact_force_left_n = 0.0;
+  double stepper_requested_contact_force_right_n = 0.0;
+  double stepper_actual_contact_force_left_n = 0.0;
+  double stepper_actual_contact_force_right_n = 0.0;
+  double stepper_traction_limit_left_n = 0.0;
+  double stepper_traction_limit_right_n = 0.0;
+  double stepper_traction_saturated = 0.0;
+  double stepper_contact_sticking = 0.0;
+  double stepper_static_contact_active = 0.0;
+  double stepper_unwrapped_electrical_phase_error_left_rad = 0.0;
+  double stepper_unwrapped_electrical_phase_error_right_rad = 0.0;
+  double stepper_field_rotor_relative_velocity_left_rad_s = 0.0;
+  double stepper_field_rotor_relative_velocity_right_rad_s = 0.0;
+  double stepper_electrical_cycle_index_left = 0.0;
+  double stepper_electrical_cycle_index_right = 0.0;
+  double stepper_accumulated_electrical_cycle_slips_left = 0.0;
+  double stepper_accumulated_electrical_cycle_slips_right = 0.0;
+  double stepper_electrical_cycle_slipped_left = 0.0;
+  double stepper_electrical_cycle_slipped_right = 0.0;
   double stepper_current_ref_a_left = 0.0;
   double stepper_current_ref_b_left = 0.0;
   double stepper_current_a_left = 0.0;
@@ -266,6 +223,13 @@ struct SimulatorTimelineRow {
   double stepper_magnetic_energy_right_j = 0.0;
   double stepper_voltage_saturated_left = 0.0;
   double stepper_voltage_saturated_right = 0.0;
+  double brace_enabled = 0.0;
+  double brace_pitch_deg = 0.0;
+  double brace_contact_active = 0.0;
+  double brace_penetration_deg = 0.0;
+  double brace_torque_nm = 0.0;
+  double recovery_command_active = 0.0;
+  double fallover_inhibited = 0.0;
   uint32_t seed = 0;
   double total_mass_scale = 1.0;
   double pitch_inertia_scale = 1.0;
@@ -299,7 +263,8 @@ class SimulatorEngine {
   SimulatorEngine(const SimulatorEngine&) = delete;
   SimulatorEngine& operator=(const SimulatorEngine&) = delete;
 
-  SimulatorTimelineRow step();
+  // An offline fixture can drive MotorRunner only while control is inhibited.
+  SimulatorTimelineRow step(std::optional<double> fixture_sps = std::nullopt);
   void set_joystick(double forward, double turn);
   uint64_t current_time_us() const;
   const BalancerSimulator& simulator() const;
@@ -320,6 +285,8 @@ std::vector<SimulatorScenario> simulator_scenario_set(std::string_view set_name,
 std::vector<SimulatorScenario> transfer_scenario_set();
 std::vector<SimulatorScenario> tuning_inner_scenario_set(
     PhysicsProfile physics_profile = PhysicsProfile::Realistic);
+std::vector<SimulatorScenario> tuning_root_controller_scenario_set(
+    PhysicsProfile physics_profile = PhysicsProfile::StepperPhaseElectrical);
 std::vector<SimulatorScenario> tuning_authority_scenario_set(
     PhysicsProfile physics_profile = PhysicsProfile::Realistic);
 std::vector<SimulatorScenario> tuning_velocity_scenario_set(
