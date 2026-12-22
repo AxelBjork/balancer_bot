@@ -35,13 +35,12 @@
 #include "services/motor/motor_runner.h"
 #include "services/motor/motor_service.h"
 #include "services/time/time_service.h"
-#include "simulator/balancer_simulator.h"
-#include "simulator/simulator_runner.h"
-#include "simulator/simulator_tx_queue.h"
+#include "simulator/plant/balancer_simulator.h"
+#include "simulator/evaluation/simulator_runner.h"
+#include "simulator/runtime/simulator_tx_queue.h"
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
 constexpr double kTickDtS = 1.0 / 400.0;
 constexpr double kFallPitchDeg = 75.0;
 constexpr std::size_t kMaxDatagram = 4096;
@@ -538,38 +537,16 @@ class SimulatorService {
       scenario.plant.brace.pitch_deg = request.brace_pitch_deg;
       scenario.plant.brace.stiffness_nm_per_rad = request.brace_stiffness_nm_per_rad;
       scenario.plant.brace.damping_nm_s_per_rad = request.brace_damping_nm_s_per_rad;
-      for (std::size_t i = 0; i < request.disturbances.size(); ++i) {
-        const auto& wire = request.disturbances[i];
-        SimulatorDisturbanceKind kind = SimulatorDisturbanceKind::Step;
-        if (wire.kind == ipc::kSimDisturbanceRamp) kind = SimulatorDisturbanceKind::Ramp;
-        if (wire.kind == ipc::kSimDisturbanceHoldBias) kind = SimulatorDisturbanceKind::HoldBias;
-        scenario.inputs.disturbances.push_back(SimulatorDisturbance{
-            .kind = kind,
-            .start_s = wire.start_s,
-            .duration_s = wire.duration_s,
-            .force_n = wire.force_n,
-            .com_bias_rad = wire.com_bias_rad,
-            .force_n_end = wire.force_n_end,
-            .com_bias_rad_end = wire.com_bias_rad_end,
-        });
+      for (const auto& wire : request.disturbances) {
+        scenario.inputs.disturbances.push_back(to_scenario_disturbance(wire));
       }
       for (const auto& wire : request.joy_segments) {
         if (wire.duration_s <= 0.0) continue;
-        scenario.inputs.joy_segments.push_back(SimulatorJoySegment{
-            .start_s = wire.start_s,
-            .duration_s = wire.duration_s,
-            .forward = wire.forward,
-            .turn = wire.turn,
-            .forward_end = wire.forward_end,
-            .turn_end = wire.turn_end,
-        });
+        scenario.inputs.joy_segments.push_back(wire);
       }
       for (const auto& wire : request.brace_rest_events) {
         if (wire.start_s <= 0.0) continue;
-        scenario.inputs.brace_rest_events.push_back(SimulatorBraceRestEvent{
-            .start_s = wire.start_s,
-            .pitch_deg = wire.pitch_deg,
-        });
+        scenario.inputs.brace_rest_events.push_back(wire);
       }
     }
 
@@ -578,7 +555,7 @@ class SimulatorService {
     run_->telemetry_stride = request.telemetry_stride;
     run_->steps_total =
         std::max(1, static_cast<int>(std::llround(run_->scenario.duration_s / kTickDtS)));
-    run_->max_abs_pitch_deg = std::abs(run_->engine.simulator().get_pitch()) * 180.0 / kPi;
+    run_->max_abs_pitch_deg = units::rad_to_deg(std::abs(run_->engine.simulator().get_pitch()));
 
     send_ack(request.run_id, true, kAckAccepted);
   }
@@ -617,12 +594,12 @@ class SimulatorService {
       publish_telemetry(run, row);
     }
 
-    const double plant_pitch_deg = row.plant_pitch_deg;
+    const double plant_pitch_deg = row.plant.pitch_deg;
     run.max_abs_pitch_deg = std::max(run.max_abs_pitch_deg, std::abs(plant_pitch_deg));
-    run.max_abs_position_m = std::max(run.max_abs_position_m, std::abs(row.plant_position));
-    run.controller_fault_flags |= row.controller_fault_flags;
-    if (row.actuator_fault > 0.5) ++run.actuator_fault_count;
-    if (row.command_saturated > 0.5) {
+    run.max_abs_position_m = std::max(run.max_abs_position_m, std::abs(row.plant.position_m));
+    run.controller_fault_flags |= row.controller.controller_fault_flags;
+    if (row.controller.actuator_fault) ++run.actuator_fault_count;
+    if (row.command_saturated) {
       run.current_saturation_s += kTickDtS;
       run.max_continuous_saturation_s =
           std::max(run.max_continuous_saturation_s, run.current_saturation_s);
@@ -630,9 +607,9 @@ class SimulatorService {
       run.current_saturation_s = 0.0;
     }
     run.tail_samples.push_back(TailSample{
-        .pitch_deg = row.plant_pitch_deg,
-        .velocity_mps = row.plant_velocity,
-        .force_saturated = row.force_saturated,
+        .pitch_deg = row.plant.pitch_deg,
+        .velocity_mps = row.plant.velocity_mps,
+        .force_saturated = row.diagnostics.drive.command_saturated ? 1.0 : 0.0,
     });
     while (run.tail_samples.size() > kTailWindowSamples) run.tail_samples.pop_front();
 
@@ -649,212 +626,38 @@ class SimulatorService {
     }
   }
 
-  static float accel_pitch_deg(const std::array<double, 3>& acc) {
-    return static_cast<float>(std::atan2(-acc[0], -acc[2]) * (180.0 / kPi));
-  }
-
   void publish_telemetry(ActiveRun& run, const SimulatorTimelineRow& row) {
-    ipc::SimulatorTelemetryPayload payload{};
-    auto& system = payload.system;
+    ipc::SystemTelemetryPayload system = row.controller;
+    // Simulator-specific overlays: run/sequence/clock identity, historically
+    // zero age_ms, pre-filter raw IMU values, and physical motor feedback/targets.
     system.run_id = run.run_id;
     system.packet_seq = ++run.telemetry_packets_emitted;
     system.loop_seq = static_cast<uint64_t>(run.steps_done);
     system.sender_monotonic_ns = run.sim_time_us * 1000ULL;
-    payload.seed = row.seed;
-    system.controller_fault_flags = row.controller_fault_flags;
-    system.controller_saturation_flags = row.controller_saturation_flags;
     system.imu_timestamp_us = row.imu_timestamp_us;
-    system.t_sec = static_cast<float>(row.sim_time_s);
-    system.pitch_deg = static_cast<float>(row.pitch_deg);
-    system.pitch_rate_dps = static_cast<float>(row.pitch_rate_dps);
-    system.raw_acc_pitch_deg = static_cast<float>(row.raw_acc_pitch_deg);
-    system.fused_pitch_deg = static_cast<float>(row.fused_pitch_deg);
-    system.gyro_pitch_rate_dps = static_cast<float>(row.gyro_pitch_rate_dps);
-    system.filtered_pitch_rate_dps = static_cast<float>(row.filtered_pitch_rate_dps);
-    system.u_sps = static_cast<float>(row.u_sps);
-    system.turn_sps = static_cast<float>(row.turn_sps);
-    system.nominal_acceleration_mps2 = static_cast<float>(row.nominal_acceleration_mps2);
-    system.raw_completed_velocity_sps = static_cast<float>(row.raw_completed_velocity_sps);
-    system.completed_step_acceleration_sps2 =
-        static_cast<float>(row.completed_step_acceleration_sps2);
-    system.corrected_axle_velocity_sps = static_cast<float>(row.corrected_axle_velocity_sps);
-    system.velocity_control_sps = static_cast<float>(row.velocity_control_sps);
-    system.velocity_damping_acceleration_mps2 =
-        static_cast<float>(row.velocity_damping_acceleration_mps2);
-    system.com_trim_deg = static_cast<float>(row.com_trim_deg);
-    system.user_velocity_mps = static_cast<float>(row.user_velocity_mps);
-    system.reference_velocity_mps = static_cast<float>(row.reference_velocity_mps);
-    system.reference_acceleration_mps2 =
-        static_cast<float>(row.reference_acceleration_mps2);
-    system.reference_jerk_mps3 = static_cast<float>(row.reference_jerk_mps3);
-    system.velocity_feedback_estimate_mps =
-        static_cast<float>(row.velocity_feedback_estimate_mps);
-    system.velocity_error_mps = static_cast<float>(row.velocity_error_mps);
-    system.velocity_feedback_acceleration_mps2 =
-        static_cast<float>(row.velocity_feedback_acceleration_mps2);
-    system.velocity_p_acceleration_mps2 =
-        static_cast<float>(row.velocity_p_acceleration_mps2);
-    system.velocity_i_acceleration_mps2 =
-        static_cast<float>(row.velocity_i_acceleration_mps2);
-    system.velocity_integral_state_mps_s =
-        static_cast<float>(row.velocity_integral_state_mps_s);
-    system.acceleration_raw_mps2 = static_cast<float>(row.acceleration_raw_mps2);
-    system.acceleration_cmd_mps2 = static_cast<float>(row.acceleration_cmd_mps2);
-    system.drive_pitch_target_deg = static_cast<float>(row.drive_pitch_target_deg);
-    system.fixed_com_trim_deg = static_cast<float>(row.fixed_com_trim_deg);
-    system.velocity_feedback_valid = row.velocity_feedback_valid > 0.5;
-    system.velocity_feedback_active = row.velocity_feedback_active > 0.5;
-    system.outer_acceleration_limited = row.outer_acceleration_limited > 0.5;
-    system.outer_pitch_target_limited = row.outer_pitch_target_limited > 0.5;
-    system.active_drive_max_velocity_mps =
-        static_cast<float>(row.active_drive_max_velocity_mps);
-    system.active_drive_max_acceleration_mps2 =
-        static_cast<float>(row.active_drive_max_acceleration_mps2);
-    system.active_drive_max_deceleration_mps2 =
-        static_cast<float>(row.active_drive_max_deceleration_mps2);
-    system.active_velocity_gain_per_s = static_cast<float>(row.active_velocity_gain_per_s);
-    system.active_velocity_feedback_cutoff_hz =
-        static_cast<float>(row.active_velocity_feedback_cutoff_hz);
-    system.active_outer_pitch_limit_deg =
-        static_cast<float>(row.active_outer_pitch_limit_deg);
-    system.active_fixed_com_trim_deg = static_cast<float>(row.active_fixed_com_trim_deg);
-    system.adaptive_com_trim_enabled = row.adaptive_com_trim_enabled > 0.5;
-    system.legacy_outer_fields_valid = row.legacy_outer_fields_valid > 0.5;
-    system.final_pitch_target_deg = static_cast<float>(row.final_pitch_target_deg);
-    system.active_planner_max_acceleration_mps2 =
-        static_cast<float>(row.active_planner_max_acceleration_mps2);
-    system.active_planner_max_deceleration_mps2 =
-        static_cast<float>(row.active_planner_max_deceleration_mps2);
-    system.active_planner_max_jerk_mps3 =
-        static_cast<float>(row.active_planner_max_jerk_mps3);
-    system.active_velocity_i_gain_per_s2 =
-        static_cast<float>(row.active_velocity_i_gain_per_s2);
-    system.active_velocity_i_leak_time_s =
-        static_cast<float>(row.active_velocity_i_leak_time_s);
-    system.active_velocity_i_acceleration_limit_mps2 =
-        static_cast<float>(row.active_velocity_i_acceleration_limit_mps2);
-    system.planner_acceleration_limited = row.planner_acceleration_limited > 0.5;
-    system.planner_jerk_limited = row.planner_jerk_limited > 0.5;
-    system.velocity_integral_limited = row.velocity_integral_limited > 0.5;
-    system.velocity_anti_windup_active = row.velocity_anti_windup_active > 0.5;
-    system.pitch_error_deg = static_cast<float>(row.pitch_error_deg);
-    system.pitch_sp_deg = static_cast<float>(row.pitch_sp_deg);
-    system.pitch_feedback_sps = static_cast<float>(row.pitch_feedback_sps);
-    system.pitch_rate_feedback_sps = static_cast<float>(row.pitch_rate_feedback_sps);
-    system.pitch_accel_feedback_sps = static_cast<float>(row.pitch_accel_feedback_sps);
-    system.velocity_pitch_target_deg = static_cast<float>(row.velocity_pitch_target_deg);
-    system.balance_unclamped_sps = static_cast<float>(row.balance_unclamped_sps);
-    system.active_pitch_gain_sps_per_rad = static_cast<float>(row.active_pitch_gain_sps_per_rad);
-    system.active_pitch_rate_gain_sps_per_rad_s =
-        static_cast<float>(row.active_pitch_rate_gain_sps_per_rad_s);
-    system.active_pitch_accel_gain_sps_per_rad_s2 =
-        static_cast<float>(row.active_pitch_accel_gain_sps_per_rad_s2);
-    system.active_velocity_pitch_gain_rad_per_sps =
-        static_cast<float>(row.active_velocity_pitch_gain_rad_per_sps);
-    system.active_velocity_control_cutoff_hz =
-        static_cast<float>(row.active_velocity_control_cutoff_hz);
-    system.active_velocity_observer_cutoff_hz =
-        static_cast<float>(row.active_velocity_observer_cutoff_hz);
-    system.active_com_trim_gain_deg_per_sps_s =
-        static_cast<float>(row.active_com_trim_gain_deg_per_sps_s);
-    system.active_com_trim_limit_deg = static_cast<float>(row.active_com_trim_limit_deg);
-    system.active_velocity_pitch_limit_deg =
-        static_cast<float>(row.active_velocity_pitch_limit_deg);
-    system.active_accel_lpf_hz = static_cast<float>(row.active_accel_lpf_hz);
-    system.active_gyro_derivative_lpf_hz = static_cast<float>(row.active_gyro_derivative_lpf_hz);
-    system.active_config_generation = row.active_config_generation;
-    system.velocity_pitch_request_unclamped_deg =
-        static_cast<float>(row.velocity_pitch_request_unclamped_deg);
-    system.velocity_pitch_request_limited_deg =
-        static_cast<float>(row.velocity_pitch_request_limited_deg);
-    system.pitch_target_unclamped_deg = static_cast<float>(row.pitch_target_unclamped_deg);
-    system.trim_quiet_rate_rms_dps = static_cast<float>(row.trim_quiet_rate_rms_dps);
-    system.velocity_authority_limited = row.velocity_authority_limited > 0.5;
-    system.trim_trusted = row.trim_trusted > 0.5;
-    system.trim_learning_allowed = row.trim_learning_allowed > 0.5;
-    system.pitch_target_limit_reason = static_cast<uint8_t>(row.pitch_target_limit_reason);
-    system.command_saturated = row.command_saturated != 0.0;
-    system.actuator_fault = row.actuator_fault != 0.0;
-    system.trim_learning_enabled = row.trim_learning_enabled != 0.0 ? 1u : 0u;
-    system.trim_learning_block_reason =
-        static_cast<uint8_t>(row.trim_learning_block_reason);
-    system.trim_learning_reserved = 0u;
-    system.left_target_sps = static_cast<float>(row.left_sps);
-    system.right_target_sps = static_cast<float>(row.right_sps);
-    system.left_slewed_sps = static_cast<float>(row.left_slewed_sps);
-    system.right_slewed_sps = static_cast<float>(row.right_slewed_sps);
-    system.motor_update_dt_ms = static_cast<float>(row.motor_update_dt_ms);
-    system.motor_feedback_age_ms = static_cast<float>(row.motor_feedback_age_ms);
-    system.left_actual_steps = static_cast<int32_t>(row.left_actual_steps);
-    system.right_actual_steps = static_cast<int32_t>(row.right_actual_steps);
-    system.actuator_saturation_flags = row.actuator_saturation_flags;
-    payload.plant_pitch_deg = static_cast<float>(row.plant_pitch_deg);
-    payload.plant_pitch_rate_dps = static_cast<float>(row.plant_pitch_rate_dps);
-    payload.plant_position_m = static_cast<float>(row.plant_position);
-    payload.plant_velocity_mps = static_cast<float>(row.plant_velocity);
-    payload.target_wheel_velocity = static_cast<float>(row.target_wheel_velocity);
-    payload.actual_wheel_velocity = static_cast<float>(row.actual_wheel_velocity);
-    payload.plant_velocity_error = static_cast<float>(row.velocity_error);
-    payload.f_cmd = static_cast<float>(row.f_cmd);
-    payload.f_app = static_cast<float>(row.f_app);
-    payload.external_force_n = static_cast<float>(row.external_force_n);
-    payload.external_com_bias_rad = static_cast<float>(row.external_com_bias_rad);
-    payload.x_ddot = static_cast<float>(row.x_ddot);
-    payload.theta_ddot = static_cast<float>(row.theta_ddot);
-    payload.force_saturated = row.force_saturated != 0.0;
-    payload.phase_error_steps = static_cast<float>(row.phase_error_steps);
-    payload.missed_steps = static_cast<float>(row.missed_steps);
-    payload.traction_limit_n = static_cast<float>(row.traction_limit_n);
-    payload.motor_force_limit_n = static_cast<float>(row.motor_force_limit_n);
-    payload.total_mass_scale = static_cast<float>(row.total_mass_scale);
-    payload.pitch_inertia_scale = static_cast<float>(row.pitch_inertia_scale);
-    const auto& physics = run.engine.simulator().physics();
-    payload.motor_max_force_n = static_cast<float>(physics.force.max_force_n);
-    payload.motor_no_load_speed_mps = static_cast<float>(physics.force.no_load_speed_mps);
-    payload.motor_velocity_damping = static_cast<float>(physics.force.motor_velocity_damping);
-    payload.motor_tau_s = static_cast<float>(physics.force.motor_tau_s);
-    payload.traction_coefficient = static_cast<float>(physics.contact.traction_coefficient);
-    payload.pitch_damping = static_cast<float>(physics.body.pitch_damping);
-    payload.cart_damping = static_cast<float>(physics.body.cart_damping);
-    payload.phase_error_limit_steps = static_cast<float>(physics.force.phase_error_limit_steps);
-    payload.tire_stiffness_n_per_m = static_cast<float>(physics.force.tire_stiffness_n_per_m);
-    payload.tire_damping_n_s_per_m = static_cast<float>(physics.force.tire_damping_n_s_per_m);
-    payload.wheel_equivalent_mass_kg = static_cast<float>(physics.force.wheel_equivalent_mass_kg);
-    payload.emitted_step_velocity_sps = static_cast<float>(row.emitted_step_velocity_sps);
-    payload.synthetic_estimator_velocity_sps =
-        static_cast<float>(row.synthetic_estimator_velocity_sps);
-    payload.controller_feedback_velocity_sps =
-        static_cast<float>(row.controller_feedback_velocity_sps);
-    payload.brace_enabled = row.brace_enabled > 0.5;
-    payload.brace_contact_active = row.brace_contact_active > 0.5;
-    payload.brace_reserved = 0;
-    payload.brace_pitch_deg = static_cast<float>(row.brace_pitch_deg);
-    payload.brace_penetration_deg = static_cast<float>(row.brace_penetration_deg);
-    payload.brace_torque_nm = static_cast<float>(row.brace_torque_nm);
-    payload.recovery_command_active = row.recovery_command_active > 0.5;
-    payload.fallover_inhibited = row.fallover_inhibited > 0.5;
-    payload.recovery_reserved = 0;
-    payload.first_mass_moment_scale =
-        static_cast<float>(run.scenario.plant.mass_scale.first_mass_moment);
-    payload.stepper_current_limit_a =
-        static_cast<float>(physics.stepper.current_limit_a);
-    payload.stepper_bus_voltage_v =
-        static_cast<float>(physics.stepper.bus_voltage_v);
-    payload.stepper_traction_utilization =
-        static_cast<float>(row.stepper_traction_utilization);
-    payload.stepper_accumulated_slip_distance_m =
-        static_cast<float>(row.stepper_accumulated_slip_distance_m);
-    payload.stepper_summed_torque_nm =
-        static_cast<float>(row.stepper_summed_torque_nm);
-    payload.stepper_accumulated_cycle_slips_left = static_cast<uint32_t>(
-        row.stepper_accumulated_electrical_cycle_slips_left);
-    payload.stepper_accumulated_cycle_slips_right = static_cast<uint32_t>(
-        row.stepper_accumulated_electrical_cycle_slips_right);
-    payload.stepper_voltage_saturated_left =
-        row.stepper_voltage_saturated_left > 0.5;
-    payload.stepper_voltage_saturated_right =
-        row.stepper_voltage_saturated_right > 0.5;
-    payload.stepper_recovery_reserved = 0;
+    system.t_sec = row.sim_time_s;
+    system.age_ms = 0.0;
+    system.imu.raw_acc_pitch_deg = row.raw_imu.acc_pitch_deg;
+    system.imu.gyro_pitch_rate_dps = row.raw_imu.gyro_pitch_rate_dps;
+    system.command_saturated = row.command_saturated;
+    system.motors = row.motors;
+
+    const auto& sim = run.engine.simulator();
+    const ipc::SimulatorTelemetryPayload payload{
+        .system = system,
+        .seed = row.seed,
+        .plant = sim.plant_telemetry(),
+        .drive = sim.drive_telemetry(),
+        .mass_scale = sim.mass_scale_telemetry(),
+        .physics = sim.physics_telemetry(),
+        .velocity = row.velocity,
+        .brace = sim.brace_telemetry(),
+        .recovery = {
+            .recovery_command_active = row.fixture.recovery_command_active,
+            .fallover_inhibited = (system.controller_fault_flags & ControllerFaultFallover) != 0,
+        },
+        .stepper = sim.stepper_telemetry(),
+    };
     if (!endpoint_.send(active_peer_, MsgId::SimulatorTelemetry, payload,
                         simulator::SimulatorTxKind::Telemetry)) {
       run.telemetry_transport_failure = true;
@@ -864,7 +667,7 @@ class SimulatorService {
   RunSummary summarize(const ActiveRun& run) const {
     RunSummary out{};
     out.sample_count = static_cast<uint32_t>(run.steps_done);
-    out.final_pitch_deg = run.engine.simulator().get_pitch() * 180.0 / kPi;
+    out.final_pitch_deg = units::rad_to_deg(run.engine.simulator().get_pitch());
     out.max_abs_pitch_deg = run.max_abs_pitch_deg;
     out.max_abs_position_m = run.max_abs_position_m;
 

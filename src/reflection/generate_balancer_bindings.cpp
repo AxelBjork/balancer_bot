@@ -91,16 +91,23 @@ void generate_struct(std::set<std::string>& visited, std::set<std::string>& visi
       return;
     }
 
-    pack_instructions +=
-        "        data.extend(struct.pack(\"" + pack_fmt + "\", " + pack_args + "))\n";
-
-    const bool is_single_value = (unpack_args.find(',') == std::string::npos);
-    if (is_single_value) {
-      unpack_instructions += "        " + unpack_args + " = struct.unpack_from(\"" + pack_fmt +
-                             "\", data, offset)[0]\n";
+    if (pack_args.empty()) {
+      // A nested payload can leave only alignment padding. Still validate that
+      // these bytes are present when decoding a frame.
+      pack_instructions += "        data.extend(struct.pack(\"" + pack_fmt + "\"))\n";
+      unpack_instructions += "        struct.unpack_from(\"" + pack_fmt + "\", data, offset)\n";
     } else {
-      unpack_instructions +=
-          "        " + unpack_args + " = struct.unpack_from(\"" + pack_fmt + "\", data, offset)\n";
+      pack_instructions +=
+          "        data.extend(struct.pack(\"" + pack_fmt + "\", " + pack_args + "))\n";
+
+      const bool is_single_value = (unpack_args.find(',') == std::string::npos);
+      if (is_single_value) {
+        unpack_instructions += "        " + unpack_args + " = struct.unpack_from(\"" + pack_fmt +
+                               "\", data, offset)[0]\n";
+      } else {
+        unpack_instructions +=
+            "        " + unpack_args + " = struct.unpack_from(\"" + pack_fmt + "\", data, offset)\n";
+      }
     }
     unpack_instructions += "        offset += struct.calcsize(\"" + pack_fmt + "\")\n";
 

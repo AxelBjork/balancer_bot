@@ -3,15 +3,12 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <memory>
 #include <mutex>
 #include <thread>
 
 #include "messages/balancer_msgs.h"
 #include "messages/types.h"
 #include "publisher.h"
-
-class XboxController;
 
 namespace sil {
 
@@ -75,12 +72,10 @@ class JoystickInputArbiter {
 };
 
 inline constexpr char kInputServiceDoc[] =
-    "Arbitrates hardware and external joystick input, then publishes resolved normalized "
+    "Arbitrates external joystick input and publishes resolved normalized "
     "`JoystickCommand` messages to the bus.\n\n"
-    "This service isolates the platform-dependent gamepad reading (SDL2) from the main "
-    "application logic. An available Xbox controller has priority; otherwise a validated "
-    "external command is held until its short watchdog expires or an explicit neutral "
-    "command is received.";
+    "Local SDL Xbox polling is disabled; validated external commands are held "
+    "until their short watchdog expires or an explicit neutral command is received.";
 
 class DOC_DESC(kInputServiceDoc) InputService {
  public:
@@ -101,9 +96,7 @@ class DOC_DESC(kInputServiceDoc) InputService {
 
  private:
   ipc::TypedPublisher<InputService> bus_;
-  std::unique_ptr<XboxController> pad_;
   std::atomic<bool> running_{false};
-  std::atomic<bool> xbox_available_{false};
   std::thread worker_;
   JoystickInputArbiter arbiter_;
 

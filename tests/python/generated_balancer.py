@@ -73,29 +73,35 @@ class MotorTargetsPayload:
         return cls.unpack_wire(data)
 
 @dataclass
-class SystemTelemetryPayload:
-    WIRE_SIZE = 392
-    run_id: int
-    controller_fault_flags: int
-    controller_saturation_flags: int
-    imu_timestamp_us: int
-    t_sec: float
-    age_ms: float
-    pitch_deg: float
-    pitch_rate_dps: float
+class ImuTelemetryPayload:
+    WIRE_SIZE = 32
     raw_acc_pitch_deg: float
     fused_pitch_deg: float
     gyro_pitch_rate_dps: float
     filtered_pitch_rate_dps: float
-    u_sps: float
-    turn_sps: float
-    nominal_acceleration_mps2: float
-    raw_completed_velocity_sps: float
-    corrected_axle_velocity_sps: float
-    velocity_damping_acceleration_mps2: float
-    com_trim_deg: float
-    pitch_error_deg: float
-    pitch_sp_deg: float
+
+    def pack_wire(self) -> bytes:
+        data = bytearray()
+        data.extend(struct.pack("<dddd", self.raw_acc_pitch_deg, self.fused_pitch_deg, self.gyro_pitch_rate_dps, self.filtered_pitch_rate_dps))
+        return bytes(data)
+
+    def pack(self) -> bytes:
+        return self.pack_wire()
+
+    @classmethod
+    def unpack_wire(cls, data: bytes) -> "ImuTelemetryPayload":
+        offset = 0
+        raw_acc_pitch_deg, fused_pitch_deg, gyro_pitch_rate_dps, filtered_pitch_rate_dps = struct.unpack_from("<dddd", data, offset)
+        offset += struct.calcsize("<dddd")
+        return cls(raw_acc_pitch_deg=raw_acc_pitch_deg, fused_pitch_deg=fused_pitch_deg, gyro_pitch_rate_dps=gyro_pitch_rate_dps, filtered_pitch_rate_dps=filtered_pitch_rate_dps)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> "ImuTelemetryPayload":
+        return cls.unpack_wire(data)
+
+@dataclass
+class MotorTelemetryPayload:
+    WIRE_SIZE = 72
     left_target_sps: float
     right_target_sps: float
     left_slewed_sps: float
@@ -105,83 +111,285 @@ class SystemTelemetryPayload:
     left_actual_steps: int
     right_actual_steps: int
     actuator_saturation_flags: int
-    command_saturated: bool
-    actuator_fault: bool
-    trim_learning_enabled: int
-    trim_learning_block_reason: int
-    trim_learning_reserved: int
+
+    def pack_wire(self) -> bytes:
+        data = bytearray()
+        data.extend(struct.pack("<ddddddqqI4x", self.left_target_sps, self.right_target_sps, self.left_slewed_sps, self.right_slewed_sps, self.motor_update_dt_ms, self.motor_feedback_age_ms, self.left_actual_steps, self.right_actual_steps, self.actuator_saturation_flags))
+        return bytes(data)
+
+    def pack(self) -> bytes:
+        return self.pack_wire()
+
+    @classmethod
+    def unpack_wire(cls, data: bytes) -> "MotorTelemetryPayload":
+        offset = 0
+        left_target_sps, right_target_sps, left_slewed_sps, right_slewed_sps, motor_update_dt_ms, motor_feedback_age_ms, left_actual_steps, right_actual_steps, actuator_saturation_flags = struct.unpack_from("<ddddddqqI4x", data, offset)
+        offset += struct.calcsize("<ddddddqqI4x")
+        return cls(left_target_sps=left_target_sps, right_target_sps=right_target_sps, left_slewed_sps=left_slewed_sps, right_slewed_sps=right_slewed_sps, motor_update_dt_ms=motor_update_dt_ms, motor_feedback_age_ms=motor_feedback_age_ms, left_actual_steps=left_actual_steps, right_actual_steps=right_actual_steps, actuator_saturation_flags=actuator_saturation_flags)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> "MotorTelemetryPayload":
+        return cls.unpack_wire(data)
+
+@dataclass
+class AttitudeTelemetryPayload:
+    WIRE_SIZE = 56
+    pitch_deg: float
+    pitch_rate_dps: float
+    drive_pitch_target_deg: float
+    final_pitch_target_deg: float
+    pitch_target_unclamped_deg: float
+    pitch_error_deg: float
+    pitch_target_limit_reason: int
+
+    def pack_wire(self) -> bytes:
+        data = bytearray()
+        data.extend(struct.pack("<ddddddB7x", self.pitch_deg, self.pitch_rate_dps, self.drive_pitch_target_deg, self.final_pitch_target_deg, self.pitch_target_unclamped_deg, self.pitch_error_deg, self.pitch_target_limit_reason))
+        return bytes(data)
+
+    def pack(self) -> bytes:
+        return self.pack_wire()
+
+    @classmethod
+    def unpack_wire(cls, data: bytes) -> "AttitudeTelemetryPayload":
+        offset = 0
+        pitch_deg, pitch_rate_dps, drive_pitch_target_deg, final_pitch_target_deg, pitch_target_unclamped_deg, pitch_error_deg, pitch_target_limit_reason = struct.unpack_from("<ddddddB7x", data, offset)
+        offset += struct.calcsize("<ddddddB7x")
+        return cls(pitch_deg=pitch_deg, pitch_rate_dps=pitch_rate_dps, drive_pitch_target_deg=drive_pitch_target_deg, final_pitch_target_deg=final_pitch_target_deg, pitch_target_unclamped_deg=pitch_target_unclamped_deg, pitch_error_deg=pitch_error_deg, pitch_target_limit_reason=pitch_target_limit_reason)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> "AttitudeTelemetryPayload":
+        return cls.unpack_wire(data)
+
+@dataclass
+class ObserverTelemetryPayload:
+    WIRE_SIZE = 32
+    raw_completed_velocity_sps: float
+    corrected_axle_velocity_sps: float
+    velocity_control_sps: float
+    completed_step_acceleration_sps2: float
+
+    def pack_wire(self) -> bytes:
+        data = bytearray()
+        data.extend(struct.pack("<dddd", self.raw_completed_velocity_sps, self.corrected_axle_velocity_sps, self.velocity_control_sps, self.completed_step_acceleration_sps2))
+        return bytes(data)
+
+    def pack(self) -> bytes:
+        return self.pack_wire()
+
+    @classmethod
+    def unpack_wire(cls, data: bytes) -> "ObserverTelemetryPayload":
+        offset = 0
+        raw_completed_velocity_sps, corrected_axle_velocity_sps, velocity_control_sps, completed_step_acceleration_sps2 = struct.unpack_from("<dddd", data, offset)
+        offset += struct.calcsize("<dddd")
+        return cls(raw_completed_velocity_sps=raw_completed_velocity_sps, corrected_axle_velocity_sps=corrected_axle_velocity_sps, velocity_control_sps=velocity_control_sps, completed_step_acceleration_sps2=completed_step_acceleration_sps2)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> "ObserverTelemetryPayload":
+        return cls.unpack_wire(data)
+
+@dataclass
+class BalanceTelemetryPayload:
+    WIRE_SIZE = 32
     pitch_feedback_sps: float
     pitch_rate_feedback_sps: float
     pitch_accel_feedback_sps: float
-    velocity_pitch_target_deg: float
     balance_unclamped_sps: float
-    active_pitch_gain_sps_per_rad: float
-    active_pitch_rate_gain_sps_per_rad_s: float
-    active_pitch_accel_gain_sps_per_rad_s2: float
-    active_velocity_pitch_gain_rad_per_sps: float
-    active_velocity_control_cutoff_hz: float
-    active_velocity_observer_cutoff_hz: float
-    active_com_trim_gain_deg_per_sps_s: float
-    active_com_trim_limit_deg: float
-    active_accel_lpf_hz: float
-    active_gyro_derivative_lpf_hz: float
-    active_config_generation: int
-    velocity_pitch_request_unclamped_deg: float
-    velocity_pitch_request_limited_deg: float
-    pitch_target_unclamped_deg: float
-    active_velocity_pitch_limit_deg: float
-    trim_quiet_rate_rms_dps: float
-    velocity_authority_limited: bool
-    trim_trusted: bool
-    trim_learning_allowed: bool
-    pitch_target_limit_reason: int
-    velocity_control_sps: float
-    completed_step_acceleration_sps2: float
-    packet_seq: int
-    loop_seq: int
-    sender_monotonic_ns: int
+
+    def pack_wire(self) -> bytes:
+        data = bytearray()
+        data.extend(struct.pack("<dddd", self.pitch_feedback_sps, self.pitch_rate_feedback_sps, self.pitch_accel_feedback_sps, self.balance_unclamped_sps))
+        return bytes(data)
+
+    def pack(self) -> bytes:
+        return self.pack_wire()
+
+    @classmethod
+    def unpack_wire(cls, data: bytes) -> "BalanceTelemetryPayload":
+        offset = 0
+        pitch_feedback_sps, pitch_rate_feedback_sps, pitch_accel_feedback_sps, balance_unclamped_sps = struct.unpack_from("<dddd", data, offset)
+        offset += struct.calcsize("<dddd")
+        return cls(pitch_feedback_sps=pitch_feedback_sps, pitch_rate_feedback_sps=pitch_rate_feedback_sps, pitch_accel_feedback_sps=pitch_accel_feedback_sps, balance_unclamped_sps=balance_unclamped_sps)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> "BalanceTelemetryPayload":
+        return cls.unpack_wire(data)
+
+@dataclass
+class MotionTelemetryPayload:
+    WIRE_SIZE = 104
     user_velocity_mps: float
     reference_velocity_mps: float
     reference_acceleration_mps2: float
+    reference_jerk_mps3: float
     velocity_feedback_estimate_mps: float
     velocity_error_mps: float
-    velocity_feedback_acceleration_mps2: float
-    acceleration_raw_mps2: float
-    acceleration_cmd_mps2: float
-    drive_pitch_target_deg: float
-    fixed_com_trim_deg: float
-    velocity_feedback_valid: bool
-    velocity_feedback_active: bool
-    outer_acceleration_limited: bool
-    outer_pitch_target_limited: bool
-    active_drive_max_velocity_mps: float
-    active_drive_max_acceleration_mps2: float
-    active_drive_max_deceleration_mps2: float
-    active_velocity_gain_per_s: float
-    active_velocity_feedback_cutoff_hz: float
-    active_outer_pitch_limit_deg: float
-    active_fixed_com_trim_deg: float
-    adaptive_com_trim_enabled: bool
-    legacy_outer_fields_valid: bool
-    reference_jerk_mps3: float
     velocity_p_acceleration_mps2: float
     velocity_i_acceleration_mps2: float
     velocity_integral_state_mps_s: float
-    final_pitch_target_deg: float
-    active_planner_max_acceleration_mps2: float
-    active_planner_max_deceleration_mps2: float
-    active_planner_max_jerk_mps3: float
-    active_velocity_i_gain_per_s2: float
-    active_velocity_i_leak_time_s: float
-    active_velocity_i_acceleration_limit_mps2: float
+    velocity_feedback_acceleration_mps2: float
+    acceleration_raw_mps2: float
+    acceleration_cmd_mps2: float
+    velocity_feedback_valid: bool
     planner_acceleration_limited: bool
     planner_jerk_limited: bool
     velocity_integral_limited: bool
     velocity_anti_windup_active: bool
+    outer_acceleration_limited: bool
+    outer_pitch_target_limited: bool
 
     def pack_wire(self) -> bytes:
         data = bytearray()
-        data.extend(struct.pack("<III4xQfffffffffffffffffffffffiiI??BBH2xfffffffffffffff4xQfffff???BffQQQffffffffff????fffffff??2xfffffffffff????4x", self.run_id, self.controller_fault_flags, self.controller_saturation_flags, self.imu_timestamp_us, self.t_sec, self.age_ms, self.pitch_deg, self.pitch_rate_dps, self.raw_acc_pitch_deg, self.fused_pitch_deg, self.gyro_pitch_rate_dps, self.filtered_pitch_rate_dps, self.u_sps, self.turn_sps, self.nominal_acceleration_mps2, self.raw_completed_velocity_sps, self.corrected_axle_velocity_sps, self.velocity_damping_acceleration_mps2, self.com_trim_deg, self.pitch_error_deg, self.pitch_sp_deg, self.left_target_sps, self.right_target_sps, self.left_slewed_sps, self.right_slewed_sps, self.motor_update_dt_ms, self.motor_feedback_age_ms, self.left_actual_steps, self.right_actual_steps, self.actuator_saturation_flags, self.command_saturated, self.actuator_fault, self.trim_learning_enabled, self.trim_learning_block_reason, self.trim_learning_reserved, self.pitch_feedback_sps, self.pitch_rate_feedback_sps, self.pitch_accel_feedback_sps, self.velocity_pitch_target_deg, self.balance_unclamped_sps, self.active_pitch_gain_sps_per_rad, self.active_pitch_rate_gain_sps_per_rad_s, self.active_pitch_accel_gain_sps_per_rad_s2, self.active_velocity_pitch_gain_rad_per_sps, self.active_velocity_control_cutoff_hz, self.active_velocity_observer_cutoff_hz, self.active_com_trim_gain_deg_per_sps_s, self.active_com_trim_limit_deg, self.active_accel_lpf_hz, self.active_gyro_derivative_lpf_hz, self.active_config_generation, self.velocity_pitch_request_unclamped_deg, self.velocity_pitch_request_limited_deg, self.pitch_target_unclamped_deg, self.active_velocity_pitch_limit_deg, self.trim_quiet_rate_rms_dps, self.velocity_authority_limited, self.trim_trusted, self.trim_learning_allowed, self.pitch_target_limit_reason, self.velocity_control_sps, self.completed_step_acceleration_sps2, self.packet_seq, self.loop_seq, self.sender_monotonic_ns, self.user_velocity_mps, self.reference_velocity_mps, self.reference_acceleration_mps2, self.velocity_feedback_estimate_mps, self.velocity_error_mps, self.velocity_feedback_acceleration_mps2, self.acceleration_raw_mps2, self.acceleration_cmd_mps2, self.drive_pitch_target_deg, self.fixed_com_trim_deg, self.velocity_feedback_valid, self.velocity_feedback_active, self.outer_acceleration_limited, self.outer_pitch_target_limited, self.active_drive_max_velocity_mps, self.active_drive_max_acceleration_mps2, self.active_drive_max_deceleration_mps2, self.active_velocity_gain_per_s, self.active_velocity_feedback_cutoff_hz, self.active_outer_pitch_limit_deg, self.active_fixed_com_trim_deg, self.adaptive_com_trim_enabled, self.legacy_outer_fields_valid, self.reference_jerk_mps3, self.velocity_p_acceleration_mps2, self.velocity_i_acceleration_mps2, self.velocity_integral_state_mps_s, self.final_pitch_target_deg, self.active_planner_max_acceleration_mps2, self.active_planner_max_deceleration_mps2, self.active_planner_max_jerk_mps3, self.active_velocity_i_gain_per_s2, self.active_velocity_i_leak_time_s, self.active_velocity_i_acceleration_limit_mps2, self.planner_acceleration_limited, self.planner_jerk_limited, self.velocity_integral_limited, self.velocity_anti_windup_active))
+        data.extend(struct.pack("<dddddddddddd???????1x", self.user_velocity_mps, self.reference_velocity_mps, self.reference_acceleration_mps2, self.reference_jerk_mps3, self.velocity_feedback_estimate_mps, self.velocity_error_mps, self.velocity_p_acceleration_mps2, self.velocity_i_acceleration_mps2, self.velocity_integral_state_mps_s, self.velocity_feedback_acceleration_mps2, self.acceleration_raw_mps2, self.acceleration_cmd_mps2, self.velocity_feedback_valid, self.planner_acceleration_limited, self.planner_jerk_limited, self.velocity_integral_limited, self.velocity_anti_windup_active, self.outer_acceleration_limited, self.outer_pitch_target_limited))
+        return bytes(data)
+
+    def pack(self) -> bytes:
+        return self.pack_wire()
+
+    @classmethod
+    def unpack_wire(cls, data: bytes) -> "MotionTelemetryPayload":
+        offset = 0
+        user_velocity_mps, reference_velocity_mps, reference_acceleration_mps2, reference_jerk_mps3, velocity_feedback_estimate_mps, velocity_error_mps, velocity_p_acceleration_mps2, velocity_i_acceleration_mps2, velocity_integral_state_mps_s, velocity_feedback_acceleration_mps2, acceleration_raw_mps2, acceleration_cmd_mps2, velocity_feedback_valid, planner_acceleration_limited, planner_jerk_limited, velocity_integral_limited, velocity_anti_windup_active, outer_acceleration_limited, outer_pitch_target_limited = struct.unpack_from("<dddddddddddd???????1x", data, offset)
+        offset += struct.calcsize("<dddddddddddd???????1x")
+        return cls(user_velocity_mps=user_velocity_mps, reference_velocity_mps=reference_velocity_mps, reference_acceleration_mps2=reference_acceleration_mps2, reference_jerk_mps3=reference_jerk_mps3, velocity_feedback_estimate_mps=velocity_feedback_estimate_mps, velocity_error_mps=velocity_error_mps, velocity_p_acceleration_mps2=velocity_p_acceleration_mps2, velocity_i_acceleration_mps2=velocity_i_acceleration_mps2, velocity_integral_state_mps_s=velocity_integral_state_mps_s, velocity_feedback_acceleration_mps2=velocity_feedback_acceleration_mps2, acceleration_raw_mps2=acceleration_raw_mps2, acceleration_cmd_mps2=acceleration_cmd_mps2, velocity_feedback_valid=velocity_feedback_valid, planner_acceleration_limited=planner_acceleration_limited, planner_jerk_limited=planner_jerk_limited, velocity_integral_limited=velocity_integral_limited, velocity_anti_windup_active=velocity_anti_windup_active, outer_acceleration_limited=outer_acceleration_limited, outer_pitch_target_limited=outer_pitch_target_limited)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> "MotionTelemetryPayload":
+        return cls.unpack_wire(data)
+
+@dataclass
+class ConfigPidValuesPayload:
+    WIRE_SIZE = 152
+    drive_max_velocity_mps: float
+    velocity_gain_per_s: float
+    velocity_feedback_cutoff_hz: float
+    outer_pitch_limit_deg: float
+    fixed_com_trim_deg: float
+    adaptive_com_trim_enabled: float
+    adaptive_com_trim_gain_deg_per_mps_s: float
+    adaptive_com_trim_limit_deg: float
+    turn_max_sps: float
+    balance_max_sps: float
+    pitch_gain: float
+    pitch_rate_gain: float
+    pitch_accel_gain: float
+    planner_max_acceleration_mps2: float
+    planner_max_deceleration_mps2: float
+    planner_max_jerk_mps3: float
+    velocity_i_gain_per_s2: float
+    velocity_i_leak_time_s: float
+    velocity_i_acceleration_limit_mps2: float
+
+    def pack_wire(self) -> bytes:
+        data = bytearray()
+        data.extend(struct.pack("<ddddddddddddddddddd", self.drive_max_velocity_mps, self.velocity_gain_per_s, self.velocity_feedback_cutoff_hz, self.outer_pitch_limit_deg, self.fixed_com_trim_deg, self.adaptive_com_trim_enabled, self.adaptive_com_trim_gain_deg_per_mps_s, self.adaptive_com_trim_limit_deg, self.turn_max_sps, self.balance_max_sps, self.pitch_gain, self.pitch_rate_gain, self.pitch_accel_gain, self.planner_max_acceleration_mps2, self.planner_max_deceleration_mps2, self.planner_max_jerk_mps3, self.velocity_i_gain_per_s2, self.velocity_i_leak_time_s, self.velocity_i_acceleration_limit_mps2))
+        return bytes(data)
+
+    def pack(self) -> bytes:
+        return self.pack_wire()
+
+    @classmethod
+    def unpack_wire(cls, data: bytes) -> "ConfigPidValuesPayload":
+        offset = 0
+        drive_max_velocity_mps, velocity_gain_per_s, velocity_feedback_cutoff_hz, outer_pitch_limit_deg, fixed_com_trim_deg, adaptive_com_trim_enabled, adaptive_com_trim_gain_deg_per_mps_s, adaptive_com_trim_limit_deg, turn_max_sps, balance_max_sps, pitch_gain, pitch_rate_gain, pitch_accel_gain, planner_max_acceleration_mps2, planner_max_deceleration_mps2, planner_max_jerk_mps3, velocity_i_gain_per_s2, velocity_i_leak_time_s, velocity_i_acceleration_limit_mps2 = struct.unpack_from("<ddddddddddddddddddd", data, offset)
+        offset += struct.calcsize("<ddddddddddddddddddd")
+        return cls(drive_max_velocity_mps=drive_max_velocity_mps, velocity_gain_per_s=velocity_gain_per_s, velocity_feedback_cutoff_hz=velocity_feedback_cutoff_hz, outer_pitch_limit_deg=outer_pitch_limit_deg, fixed_com_trim_deg=fixed_com_trim_deg, adaptive_com_trim_enabled=adaptive_com_trim_enabled, adaptive_com_trim_gain_deg_per_mps_s=adaptive_com_trim_gain_deg_per_mps_s, adaptive_com_trim_limit_deg=adaptive_com_trim_limit_deg, turn_max_sps=turn_max_sps, balance_max_sps=balance_max_sps, pitch_gain=pitch_gain, pitch_rate_gain=pitch_rate_gain, pitch_accel_gain=pitch_accel_gain, planner_max_acceleration_mps2=planner_max_acceleration_mps2, planner_max_deceleration_mps2=planner_max_deceleration_mps2, planner_max_jerk_mps3=planner_max_jerk_mps3, velocity_i_gain_per_s2=velocity_i_gain_per_s2, velocity_i_leak_time_s=velocity_i_leak_time_s, velocity_i_acceleration_limit_mps2=velocity_i_acceleration_limit_mps2)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> "ConfigPidValuesPayload":
+        return cls.unpack_wire(data)
+
+@dataclass
+class SystemTelemetryPayload:
+    WIRE_SIZE = 576
+    run_id: int
+    controller_fault_flags: int
+    controller_saturation_flags: int
+    imu_timestamp_us: int
+    packet_seq: int
+    loop_seq: int
+    sender_monotonic_ns: int
+    active_config_generation: int
+    t_sec: float
+    age_ms: float
+    u_sps: float
+    turn_sps: float
+    command_saturated: bool
+    actuator_fault: bool
+    imu: ImuTelemetryPayload
+    motors: MotorTelemetryPayload
+    attitude: AttitudeTelemetryPayload
+    observer: ObserverTelemetryPayload
+    balance: BalanceTelemetryPayload
+    motion: MotionTelemetryPayload
+    active_pid: ConfigPidValuesPayload
+
+    def pack_wire(self) -> bytes:
+        data = bytearray()
+        data.extend(struct.pack("<III4xQQQQQdddd??6x", self.run_id, self.controller_fault_flags, self.controller_saturation_flags, self.imu_timestamp_us, self.packet_seq, self.loop_seq, self.sender_monotonic_ns, self.active_config_generation, self.t_sec, self.age_ms, self.u_sps, self.turn_sps, self.command_saturated, self.actuator_fault))
+        item = self.imu
+        if not hasattr(item, 'pack_wire'):
+            if isinstance(item, tuple):
+                item = ImuTelemetryPayload(*item)
+            elif isinstance(item, dict):
+                item = ImuTelemetryPayload(**item)
+            else:
+                item = ImuTelemetryPayload(item)
+        data.extend(item.pack_wire())
+        item = self.motors
+        if not hasattr(item, 'pack_wire'):
+            if isinstance(item, tuple):
+                item = MotorTelemetryPayload(*item)
+            elif isinstance(item, dict):
+                item = MotorTelemetryPayload(**item)
+            else:
+                item = MotorTelemetryPayload(item)
+        data.extend(item.pack_wire())
+        item = self.attitude
+        if not hasattr(item, 'pack_wire'):
+            if isinstance(item, tuple):
+                item = AttitudeTelemetryPayload(*item)
+            elif isinstance(item, dict):
+                item = AttitudeTelemetryPayload(**item)
+            else:
+                item = AttitudeTelemetryPayload(item)
+        data.extend(item.pack_wire())
+        item = self.observer
+        if not hasattr(item, 'pack_wire'):
+            if isinstance(item, tuple):
+                item = ObserverTelemetryPayload(*item)
+            elif isinstance(item, dict):
+                item = ObserverTelemetryPayload(**item)
+            else:
+                item = ObserverTelemetryPayload(item)
+        data.extend(item.pack_wire())
+        item = self.balance
+        if not hasattr(item, 'pack_wire'):
+            if isinstance(item, tuple):
+                item = BalanceTelemetryPayload(*item)
+            elif isinstance(item, dict):
+                item = BalanceTelemetryPayload(**item)
+            else:
+                item = BalanceTelemetryPayload(item)
+        data.extend(item.pack_wire())
+        item = self.motion
+        if not hasattr(item, 'pack_wire'):
+            if isinstance(item, tuple):
+                item = MotionTelemetryPayload(*item)
+            elif isinstance(item, dict):
+                item = MotionTelemetryPayload(**item)
+            else:
+                item = MotionTelemetryPayload(item)
+        data.extend(item.pack_wire())
+        item = self.active_pid
+        if not hasattr(item, 'pack_wire'):
+            if isinstance(item, tuple):
+                item = ConfigPidValuesPayload(*item)
+            elif isinstance(item, dict):
+                item = ConfigPidValuesPayload(**item)
+            else:
+                item = ConfigPidValuesPayload(item)
+        data.extend(item.pack_wire())
         return bytes(data)
 
     def pack(self) -> bytes:
@@ -190,9 +398,30 @@ class SystemTelemetryPayload:
     @classmethod
     def unpack_wire(cls, data: bytes) -> "SystemTelemetryPayload":
         offset = 0
-        run_id, controller_fault_flags, controller_saturation_flags, imu_timestamp_us, t_sec, age_ms, pitch_deg, pitch_rate_dps, raw_acc_pitch_deg, fused_pitch_deg, gyro_pitch_rate_dps, filtered_pitch_rate_dps, u_sps, turn_sps, nominal_acceleration_mps2, raw_completed_velocity_sps, corrected_axle_velocity_sps, velocity_damping_acceleration_mps2, com_trim_deg, pitch_error_deg, pitch_sp_deg, left_target_sps, right_target_sps, left_slewed_sps, right_slewed_sps, motor_update_dt_ms, motor_feedback_age_ms, left_actual_steps, right_actual_steps, actuator_saturation_flags, command_saturated, actuator_fault, trim_learning_enabled, trim_learning_block_reason, trim_learning_reserved, pitch_feedback_sps, pitch_rate_feedback_sps, pitch_accel_feedback_sps, velocity_pitch_target_deg, balance_unclamped_sps, active_pitch_gain_sps_per_rad, active_pitch_rate_gain_sps_per_rad_s, active_pitch_accel_gain_sps_per_rad_s2, active_velocity_pitch_gain_rad_per_sps, active_velocity_control_cutoff_hz, active_velocity_observer_cutoff_hz, active_com_trim_gain_deg_per_sps_s, active_com_trim_limit_deg, active_accel_lpf_hz, active_gyro_derivative_lpf_hz, active_config_generation, velocity_pitch_request_unclamped_deg, velocity_pitch_request_limited_deg, pitch_target_unclamped_deg, active_velocity_pitch_limit_deg, trim_quiet_rate_rms_dps, velocity_authority_limited, trim_trusted, trim_learning_allowed, pitch_target_limit_reason, velocity_control_sps, completed_step_acceleration_sps2, packet_seq, loop_seq, sender_monotonic_ns, user_velocity_mps, reference_velocity_mps, reference_acceleration_mps2, velocity_feedback_estimate_mps, velocity_error_mps, velocity_feedback_acceleration_mps2, acceleration_raw_mps2, acceleration_cmd_mps2, drive_pitch_target_deg, fixed_com_trim_deg, velocity_feedback_valid, velocity_feedback_active, outer_acceleration_limited, outer_pitch_target_limited, active_drive_max_velocity_mps, active_drive_max_acceleration_mps2, active_drive_max_deceleration_mps2, active_velocity_gain_per_s, active_velocity_feedback_cutoff_hz, active_outer_pitch_limit_deg, active_fixed_com_trim_deg, adaptive_com_trim_enabled, legacy_outer_fields_valid, reference_jerk_mps3, velocity_p_acceleration_mps2, velocity_i_acceleration_mps2, velocity_integral_state_mps_s, final_pitch_target_deg, active_planner_max_acceleration_mps2, active_planner_max_deceleration_mps2, active_planner_max_jerk_mps3, active_velocity_i_gain_per_s2, active_velocity_i_leak_time_s, active_velocity_i_acceleration_limit_mps2, planner_acceleration_limited, planner_jerk_limited, velocity_integral_limited, velocity_anti_windup_active = struct.unpack_from("<III4xQfffffffffffffffffffffffiiI??BBH2xfffffffffffffff4xQfffff???BffQQQffffffffff????fffffff??2xfffffffffff????4x", data, offset)
-        offset += struct.calcsize("<III4xQfffffffffffffffffffffffiiI??BBH2xfffffffffffffff4xQfffff???BffQQQffffffffff????fffffff??2xfffffffffff????4x")
-        return cls(run_id=run_id, controller_fault_flags=controller_fault_flags, controller_saturation_flags=controller_saturation_flags, imu_timestamp_us=imu_timestamp_us, t_sec=t_sec, age_ms=age_ms, pitch_deg=pitch_deg, pitch_rate_dps=pitch_rate_dps, raw_acc_pitch_deg=raw_acc_pitch_deg, fused_pitch_deg=fused_pitch_deg, gyro_pitch_rate_dps=gyro_pitch_rate_dps, filtered_pitch_rate_dps=filtered_pitch_rate_dps, u_sps=u_sps, turn_sps=turn_sps, nominal_acceleration_mps2=nominal_acceleration_mps2, raw_completed_velocity_sps=raw_completed_velocity_sps, corrected_axle_velocity_sps=corrected_axle_velocity_sps, velocity_damping_acceleration_mps2=velocity_damping_acceleration_mps2, com_trim_deg=com_trim_deg, pitch_error_deg=pitch_error_deg, pitch_sp_deg=pitch_sp_deg, left_target_sps=left_target_sps, right_target_sps=right_target_sps, left_slewed_sps=left_slewed_sps, right_slewed_sps=right_slewed_sps, motor_update_dt_ms=motor_update_dt_ms, motor_feedback_age_ms=motor_feedback_age_ms, left_actual_steps=left_actual_steps, right_actual_steps=right_actual_steps, actuator_saturation_flags=actuator_saturation_flags, command_saturated=command_saturated, actuator_fault=actuator_fault, trim_learning_enabled=trim_learning_enabled, trim_learning_block_reason=trim_learning_block_reason, trim_learning_reserved=trim_learning_reserved, pitch_feedback_sps=pitch_feedback_sps, pitch_rate_feedback_sps=pitch_rate_feedback_sps, pitch_accel_feedback_sps=pitch_accel_feedback_sps, velocity_pitch_target_deg=velocity_pitch_target_deg, balance_unclamped_sps=balance_unclamped_sps, active_pitch_gain_sps_per_rad=active_pitch_gain_sps_per_rad, active_pitch_rate_gain_sps_per_rad_s=active_pitch_rate_gain_sps_per_rad_s, active_pitch_accel_gain_sps_per_rad_s2=active_pitch_accel_gain_sps_per_rad_s2, active_velocity_pitch_gain_rad_per_sps=active_velocity_pitch_gain_rad_per_sps, active_velocity_control_cutoff_hz=active_velocity_control_cutoff_hz, active_velocity_observer_cutoff_hz=active_velocity_observer_cutoff_hz, active_com_trim_gain_deg_per_sps_s=active_com_trim_gain_deg_per_sps_s, active_com_trim_limit_deg=active_com_trim_limit_deg, active_accel_lpf_hz=active_accel_lpf_hz, active_gyro_derivative_lpf_hz=active_gyro_derivative_lpf_hz, active_config_generation=active_config_generation, velocity_pitch_request_unclamped_deg=velocity_pitch_request_unclamped_deg, velocity_pitch_request_limited_deg=velocity_pitch_request_limited_deg, pitch_target_unclamped_deg=pitch_target_unclamped_deg, active_velocity_pitch_limit_deg=active_velocity_pitch_limit_deg, trim_quiet_rate_rms_dps=trim_quiet_rate_rms_dps, velocity_authority_limited=velocity_authority_limited, trim_trusted=trim_trusted, trim_learning_allowed=trim_learning_allowed, pitch_target_limit_reason=pitch_target_limit_reason, velocity_control_sps=velocity_control_sps, completed_step_acceleration_sps2=completed_step_acceleration_sps2, packet_seq=packet_seq, loop_seq=loop_seq, sender_monotonic_ns=sender_monotonic_ns, user_velocity_mps=user_velocity_mps, reference_velocity_mps=reference_velocity_mps, reference_acceleration_mps2=reference_acceleration_mps2, velocity_feedback_estimate_mps=velocity_feedback_estimate_mps, velocity_error_mps=velocity_error_mps, velocity_feedback_acceleration_mps2=velocity_feedback_acceleration_mps2, acceleration_raw_mps2=acceleration_raw_mps2, acceleration_cmd_mps2=acceleration_cmd_mps2, drive_pitch_target_deg=drive_pitch_target_deg, fixed_com_trim_deg=fixed_com_trim_deg, velocity_feedback_valid=velocity_feedback_valid, velocity_feedback_active=velocity_feedback_active, outer_acceleration_limited=outer_acceleration_limited, outer_pitch_target_limited=outer_pitch_target_limited, active_drive_max_velocity_mps=active_drive_max_velocity_mps, active_drive_max_acceleration_mps2=active_drive_max_acceleration_mps2, active_drive_max_deceleration_mps2=active_drive_max_deceleration_mps2, active_velocity_gain_per_s=active_velocity_gain_per_s, active_velocity_feedback_cutoff_hz=active_velocity_feedback_cutoff_hz, active_outer_pitch_limit_deg=active_outer_pitch_limit_deg, active_fixed_com_trim_deg=active_fixed_com_trim_deg, adaptive_com_trim_enabled=adaptive_com_trim_enabled, legacy_outer_fields_valid=legacy_outer_fields_valid, reference_jerk_mps3=reference_jerk_mps3, velocity_p_acceleration_mps2=velocity_p_acceleration_mps2, velocity_i_acceleration_mps2=velocity_i_acceleration_mps2, velocity_integral_state_mps_s=velocity_integral_state_mps_s, final_pitch_target_deg=final_pitch_target_deg, active_planner_max_acceleration_mps2=active_planner_max_acceleration_mps2, active_planner_max_deceleration_mps2=active_planner_max_deceleration_mps2, active_planner_max_jerk_mps3=active_planner_max_jerk_mps3, active_velocity_i_gain_per_s2=active_velocity_i_gain_per_s2, active_velocity_i_leak_time_s=active_velocity_i_leak_time_s, active_velocity_i_acceleration_limit_mps2=active_velocity_i_acceleration_limit_mps2, planner_acceleration_limited=planner_acceleration_limited, planner_jerk_limited=planner_jerk_limited, velocity_integral_limited=velocity_integral_limited, velocity_anti_windup_active=velocity_anti_windup_active)
+        run_id, controller_fault_flags, controller_saturation_flags, imu_timestamp_us, packet_seq, loop_seq, sender_monotonic_ns, active_config_generation, t_sec, age_ms, u_sps, turn_sps, command_saturated, actuator_fault = struct.unpack_from("<III4xQQQQQdddd??6x", data, offset)
+        offset += struct.calcsize("<III4xQQQQQdddd??6x")
+        sub_size = ImuTelemetryPayload.WIRE_SIZE
+        imu = ImuTelemetryPayload.unpack_wire(data[offset:offset+sub_size])
+        offset += sub_size
+        sub_size = MotorTelemetryPayload.WIRE_SIZE
+        motors = MotorTelemetryPayload.unpack_wire(data[offset:offset+sub_size])
+        offset += sub_size
+        sub_size = AttitudeTelemetryPayload.WIRE_SIZE
+        attitude = AttitudeTelemetryPayload.unpack_wire(data[offset:offset+sub_size])
+        offset += sub_size
+        sub_size = ObserverTelemetryPayload.WIRE_SIZE
+        observer = ObserverTelemetryPayload.unpack_wire(data[offset:offset+sub_size])
+        offset += sub_size
+        sub_size = BalanceTelemetryPayload.WIRE_SIZE
+        balance = BalanceTelemetryPayload.unpack_wire(data[offset:offset+sub_size])
+        offset += sub_size
+        sub_size = MotionTelemetryPayload.WIRE_SIZE
+        motion = MotionTelemetryPayload.unpack_wire(data[offset:offset+sub_size])
+        offset += sub_size
+        sub_size = ConfigPidValuesPayload.WIRE_SIZE
+        active_pid = ConfigPidValuesPayload.unpack_wire(data[offset:offset+sub_size])
+        offset += sub_size
+        return cls(run_id=run_id, controller_fault_flags=controller_fault_flags, controller_saturation_flags=controller_saturation_flags, imu_timestamp_us=imu_timestamp_us, packet_seq=packet_seq, loop_seq=loop_seq, sender_monotonic_ns=sender_monotonic_ns, active_config_generation=active_config_generation, t_sec=t_sec, age_ms=age_ms, u_sps=u_sps, turn_sps=turn_sps, command_saturated=command_saturated, actuator_fault=actuator_fault, imu=imu, motors=motors, attitude=attitude, observer=observer, balance=balance, motion=motion, active_pid=active_pid)
 
     @classmethod
     def unpack(cls, data: bytes) -> "SystemTelemetryPayload":
@@ -536,29 +765,98 @@ class ImuRawPayload:
         return cls.unpack_wire(data)
 
 @dataclass
-class SimulatorTelemetryPayload:
-    WIRE_SIZE = 592
-    system: SystemTelemetryPayload
-    seed: int
+class SimPlantTelemetryPayload:
+    WIRE_SIZE = 64
     plant_pitch_deg: float
     plant_pitch_rate_dps: float
     plant_position_m: float
     plant_velocity_mps: float
+    external_force_n: float
+    external_com_bias_rad: float
+    x_ddot: float
+    theta_ddot: float
+
+    def pack_wire(self) -> bytes:
+        data = bytearray()
+        data.extend(struct.pack("<dddddddd", self.plant_pitch_deg, self.plant_pitch_rate_dps, self.plant_position_m, self.plant_velocity_mps, self.external_force_n, self.external_com_bias_rad, self.x_ddot, self.theta_ddot))
+        return bytes(data)
+
+    def pack(self) -> bytes:
+        return self.pack_wire()
+
+    @classmethod
+    def unpack_wire(cls, data: bytes) -> "SimPlantTelemetryPayload":
+        offset = 0
+        plant_pitch_deg, plant_pitch_rate_dps, plant_position_m, plant_velocity_mps, external_force_n, external_com_bias_rad, x_ddot, theta_ddot = struct.unpack_from("<dddddddd", data, offset)
+        offset += struct.calcsize("<dddddddd")
+        return cls(plant_pitch_deg=plant_pitch_deg, plant_pitch_rate_dps=plant_pitch_rate_dps, plant_position_m=plant_position_m, plant_velocity_mps=plant_velocity_mps, external_force_n=external_force_n, external_com_bias_rad=external_com_bias_rad, x_ddot=x_ddot, theta_ddot=theta_ddot)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> "SimPlantTelemetryPayload":
+        return cls.unpack_wire(data)
+
+@dataclass
+class SimDriveTelemetryPayload:
+    WIRE_SIZE = 80
     target_wheel_velocity: float
     actual_wheel_velocity: float
     plant_velocity_error: float
     f_cmd: float
     f_app: float
-    external_force_n: float
-    external_com_bias_rad: float
-    x_ddot: float
-    theta_ddot: float
     phase_error_steps: float
     missed_steps: float
     traction_limit_n: float
     motor_force_limit_n: float
+    force_saturated: bool
+
+    def pack_wire(self) -> bytes:
+        data = bytearray()
+        data.extend(struct.pack("<ddddddddd?7x", self.target_wheel_velocity, self.actual_wheel_velocity, self.plant_velocity_error, self.f_cmd, self.f_app, self.phase_error_steps, self.missed_steps, self.traction_limit_n, self.motor_force_limit_n, self.force_saturated))
+        return bytes(data)
+
+    def pack(self) -> bytes:
+        return self.pack_wire()
+
+    @classmethod
+    def unpack_wire(cls, data: bytes) -> "SimDriveTelemetryPayload":
+        offset = 0
+        target_wheel_velocity, actual_wheel_velocity, plant_velocity_error, f_cmd, f_app, phase_error_steps, missed_steps, traction_limit_n, motor_force_limit_n, force_saturated = struct.unpack_from("<ddddddddd?7x", data, offset)
+        offset += struct.calcsize("<ddddddddd?7x")
+        return cls(target_wheel_velocity=target_wheel_velocity, actual_wheel_velocity=actual_wheel_velocity, plant_velocity_error=plant_velocity_error, f_cmd=f_cmd, f_app=f_app, phase_error_steps=phase_error_steps, missed_steps=missed_steps, traction_limit_n=traction_limit_n, motor_force_limit_n=motor_force_limit_n, force_saturated=force_saturated)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> "SimDriveTelemetryPayload":
+        return cls.unpack_wire(data)
+
+@dataclass
+class SimMassScaleTelemetryPayload:
+    WIRE_SIZE = 24
     total_mass_scale: float
+    first_mass_moment_scale: float
     pitch_inertia_scale: float
+
+    def pack_wire(self) -> bytes:
+        data = bytearray()
+        data.extend(struct.pack("<ddd", self.total_mass_scale, self.first_mass_moment_scale, self.pitch_inertia_scale))
+        return bytes(data)
+
+    def pack(self) -> bytes:
+        return self.pack_wire()
+
+    @classmethod
+    def unpack_wire(cls, data: bytes) -> "SimMassScaleTelemetryPayload":
+        offset = 0
+        total_mass_scale, first_mass_moment_scale, pitch_inertia_scale = struct.unpack_from("<ddd", data, offset)
+        offset += struct.calcsize("<ddd")
+        return cls(total_mass_scale=total_mass_scale, first_mass_moment_scale=first_mass_moment_scale, pitch_inertia_scale=pitch_inertia_scale)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> "SimMassScaleTelemetryPayload":
+        return cls.unpack_wire(data)
+
+@dataclass
+class SimPhysicsTelemetryPayload:
+    WIRE_SIZE = 104
     motor_max_force_n: float
     motor_no_load_speed_mps: float
     motor_velocity_damping: float
@@ -570,22 +868,110 @@ class SimulatorTelemetryPayload:
     tire_stiffness_n_per_m: float
     tire_damping_n_s_per_m: float
     wheel_equivalent_mass_kg: float
-    force_saturated: bool
+    stepper_current_limit_a: float
+    stepper_bus_voltage_v: float
+
+    def pack_wire(self) -> bytes:
+        data = bytearray()
+        data.extend(struct.pack("<ddddddddddddd", self.motor_max_force_n, self.motor_no_load_speed_mps, self.motor_velocity_damping, self.motor_tau_s, self.traction_coefficient, self.pitch_damping, self.cart_damping, self.phase_error_limit_steps, self.tire_stiffness_n_per_m, self.tire_damping_n_s_per_m, self.wheel_equivalent_mass_kg, self.stepper_current_limit_a, self.stepper_bus_voltage_v))
+        return bytes(data)
+
+    def pack(self) -> bytes:
+        return self.pack_wire()
+
+    @classmethod
+    def unpack_wire(cls, data: bytes) -> "SimPhysicsTelemetryPayload":
+        offset = 0
+        motor_max_force_n, motor_no_load_speed_mps, motor_velocity_damping, motor_tau_s, traction_coefficient, pitch_damping, cart_damping, phase_error_limit_steps, tire_stiffness_n_per_m, tire_damping_n_s_per_m, wheel_equivalent_mass_kg, stepper_current_limit_a, stepper_bus_voltage_v = struct.unpack_from("<ddddddddddddd", data, offset)
+        offset += struct.calcsize("<ddddddddddddd")
+        return cls(motor_max_force_n=motor_max_force_n, motor_no_load_speed_mps=motor_no_load_speed_mps, motor_velocity_damping=motor_velocity_damping, motor_tau_s=motor_tau_s, traction_coefficient=traction_coefficient, pitch_damping=pitch_damping, cart_damping=cart_damping, phase_error_limit_steps=phase_error_limit_steps, tire_stiffness_n_per_m=tire_stiffness_n_per_m, tire_damping_n_s_per_m=tire_damping_n_s_per_m, wheel_equivalent_mass_kg=wheel_equivalent_mass_kg, stepper_current_limit_a=stepper_current_limit_a, stepper_bus_voltage_v=stepper_bus_voltage_v)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> "SimPhysicsTelemetryPayload":
+        return cls.unpack_wire(data)
+
+@dataclass
+class SimVelocityProvenancePayload:
+    WIRE_SIZE = 24
     emitted_step_velocity_sps: float
     synthetic_estimator_velocity_sps: float
     controller_feedback_velocity_sps: float
-    brace_enabled: bool
-    brace_contact_active: bool
-    brace_reserved: int
+
+    def pack_wire(self) -> bytes:
+        data = bytearray()
+        data.extend(struct.pack("<ddd", self.emitted_step_velocity_sps, self.synthetic_estimator_velocity_sps, self.controller_feedback_velocity_sps))
+        return bytes(data)
+
+    def pack(self) -> bytes:
+        return self.pack_wire()
+
+    @classmethod
+    def unpack_wire(cls, data: bytes) -> "SimVelocityProvenancePayload":
+        offset = 0
+        emitted_step_velocity_sps, synthetic_estimator_velocity_sps, controller_feedback_velocity_sps = struct.unpack_from("<ddd", data, offset)
+        offset += struct.calcsize("<ddd")
+        return cls(emitted_step_velocity_sps=emitted_step_velocity_sps, synthetic_estimator_velocity_sps=synthetic_estimator_velocity_sps, controller_feedback_velocity_sps=controller_feedback_velocity_sps)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> "SimVelocityProvenancePayload":
+        return cls.unpack_wire(data)
+
+@dataclass
+class SimBraceTelemetryPayload:
+    WIRE_SIZE = 32
     brace_pitch_deg: float
     brace_penetration_deg: float
     brace_torque_nm: float
+    brace_enabled: bool
+    brace_contact_active: bool
+
+    def pack_wire(self) -> bytes:
+        data = bytearray()
+        data.extend(struct.pack("<ddd??6x", self.brace_pitch_deg, self.brace_penetration_deg, self.brace_torque_nm, self.brace_enabled, self.brace_contact_active))
+        return bytes(data)
+
+    def pack(self) -> bytes:
+        return self.pack_wire()
+
+    @classmethod
+    def unpack_wire(cls, data: bytes) -> "SimBraceTelemetryPayload":
+        offset = 0
+        brace_pitch_deg, brace_penetration_deg, brace_torque_nm, brace_enabled, brace_contact_active = struct.unpack_from("<ddd??6x", data, offset)
+        offset += struct.calcsize("<ddd??6x")
+        return cls(brace_pitch_deg=brace_pitch_deg, brace_penetration_deg=brace_penetration_deg, brace_torque_nm=brace_torque_nm, brace_enabled=brace_enabled, brace_contact_active=brace_contact_active)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> "SimBraceTelemetryPayload":
+        return cls.unpack_wire(data)
+
+@dataclass
+class SimRecoveryTelemetryPayload:
+    WIRE_SIZE = 2
     recovery_command_active: bool
     fallover_inhibited: bool
-    recovery_reserved: int
-    first_mass_moment_scale: float
-    stepper_current_limit_a: float
-    stepper_bus_voltage_v: float
+
+    def pack_wire(self) -> bytes:
+        data = bytearray()
+        data.extend(struct.pack("<??", self.recovery_command_active, self.fallover_inhibited))
+        return bytes(data)
+
+    def pack(self) -> bytes:
+        return self.pack_wire()
+
+    @classmethod
+    def unpack_wire(cls, data: bytes) -> "SimRecoveryTelemetryPayload":
+        offset = 0
+        recovery_command_active, fallover_inhibited = struct.unpack_from("<??", data, offset)
+        offset += struct.calcsize("<??")
+        return cls(recovery_command_active=recovery_command_active, fallover_inhibited=fallover_inhibited)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> "SimRecoveryTelemetryPayload":
+        return cls.unpack_wire(data)
+
+@dataclass
+class SimStepperTelemetryPayload:
+    WIRE_SIZE = 40
     stepper_traction_utilization: float
     stepper_accumulated_slip_distance_m: float
     stepper_summed_torque_nm: float
@@ -593,7 +979,39 @@ class SimulatorTelemetryPayload:
     stepper_accumulated_cycle_slips_right: int
     stepper_voltage_saturated_left: bool
     stepper_voltage_saturated_right: bool
-    stepper_recovery_reserved: int
+
+    def pack_wire(self) -> bytes:
+        data = bytearray()
+        data.extend(struct.pack("<dddII??6x", self.stepper_traction_utilization, self.stepper_accumulated_slip_distance_m, self.stepper_summed_torque_nm, self.stepper_accumulated_cycle_slips_left, self.stepper_accumulated_cycle_slips_right, self.stepper_voltage_saturated_left, self.stepper_voltage_saturated_right))
+        return bytes(data)
+
+    def pack(self) -> bytes:
+        return self.pack_wire()
+
+    @classmethod
+    def unpack_wire(cls, data: bytes) -> "SimStepperTelemetryPayload":
+        offset = 0
+        stepper_traction_utilization, stepper_accumulated_slip_distance_m, stepper_summed_torque_nm, stepper_accumulated_cycle_slips_left, stepper_accumulated_cycle_slips_right, stepper_voltage_saturated_left, stepper_voltage_saturated_right = struct.unpack_from("<dddII??6x", data, offset)
+        offset += struct.calcsize("<dddII??6x")
+        return cls(stepper_traction_utilization=stepper_traction_utilization, stepper_accumulated_slip_distance_m=stepper_accumulated_slip_distance_m, stepper_summed_torque_nm=stepper_summed_torque_nm, stepper_accumulated_cycle_slips_left=stepper_accumulated_cycle_slips_left, stepper_accumulated_cycle_slips_right=stepper_accumulated_cycle_slips_right, stepper_voltage_saturated_left=stepper_voltage_saturated_left, stepper_voltage_saturated_right=stepper_voltage_saturated_right)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> "SimStepperTelemetryPayload":
+        return cls.unpack_wire(data)
+
+@dataclass
+class SimulatorTelemetryPayload:
+    WIRE_SIZE = 960
+    system: SystemTelemetryPayload
+    seed: int
+    plant: SimPlantTelemetryPayload
+    drive: SimDriveTelemetryPayload
+    mass_scale: SimMassScaleTelemetryPayload
+    physics: SimPhysicsTelemetryPayload
+    velocity: SimVelocityProvenancePayload
+    brace: SimBraceTelemetryPayload
+    recovery: SimRecoveryTelemetryPayload
+    stepper: SimStepperTelemetryPayload
 
     def pack_wire(self) -> bytes:
         data = bytearray()
@@ -606,7 +1024,80 @@ class SimulatorTelemetryPayload:
             else:
                 item = SystemTelemetryPayload(item)
         data.extend(item.pack_wire())
-        data.extend(struct.pack("<Iffffffffffffffffffffffffffffff?3xfff??Hfff??HffffffII??H4x", self.seed, self.plant_pitch_deg, self.plant_pitch_rate_dps, self.plant_position_m, self.plant_velocity_mps, self.target_wheel_velocity, self.actual_wheel_velocity, self.plant_velocity_error, self.f_cmd, self.f_app, self.external_force_n, self.external_com_bias_rad, self.x_ddot, self.theta_ddot, self.phase_error_steps, self.missed_steps, self.traction_limit_n, self.motor_force_limit_n, self.total_mass_scale, self.pitch_inertia_scale, self.motor_max_force_n, self.motor_no_load_speed_mps, self.motor_velocity_damping, self.motor_tau_s, self.traction_coefficient, self.pitch_damping, self.cart_damping, self.phase_error_limit_steps, self.tire_stiffness_n_per_m, self.tire_damping_n_s_per_m, self.wheel_equivalent_mass_kg, self.force_saturated, self.emitted_step_velocity_sps, self.synthetic_estimator_velocity_sps, self.controller_feedback_velocity_sps, self.brace_enabled, self.brace_contact_active, self.brace_reserved, self.brace_pitch_deg, self.brace_penetration_deg, self.brace_torque_nm, self.recovery_command_active, self.fallover_inhibited, self.recovery_reserved, self.first_mass_moment_scale, self.stepper_current_limit_a, self.stepper_bus_voltage_v, self.stepper_traction_utilization, self.stepper_accumulated_slip_distance_m, self.stepper_summed_torque_nm, self.stepper_accumulated_cycle_slips_left, self.stepper_accumulated_cycle_slips_right, self.stepper_voltage_saturated_left, self.stepper_voltage_saturated_right, self.stepper_recovery_reserved))
+        data.extend(struct.pack("<I4x", self.seed))
+        item = self.plant
+        if not hasattr(item, 'pack_wire'):
+            if isinstance(item, tuple):
+                item = SimPlantTelemetryPayload(*item)
+            elif isinstance(item, dict):
+                item = SimPlantTelemetryPayload(**item)
+            else:
+                item = SimPlantTelemetryPayload(item)
+        data.extend(item.pack_wire())
+        item = self.drive
+        if not hasattr(item, 'pack_wire'):
+            if isinstance(item, tuple):
+                item = SimDriveTelemetryPayload(*item)
+            elif isinstance(item, dict):
+                item = SimDriveTelemetryPayload(**item)
+            else:
+                item = SimDriveTelemetryPayload(item)
+        data.extend(item.pack_wire())
+        item = self.mass_scale
+        if not hasattr(item, 'pack_wire'):
+            if isinstance(item, tuple):
+                item = SimMassScaleTelemetryPayload(*item)
+            elif isinstance(item, dict):
+                item = SimMassScaleTelemetryPayload(**item)
+            else:
+                item = SimMassScaleTelemetryPayload(item)
+        data.extend(item.pack_wire())
+        item = self.physics
+        if not hasattr(item, 'pack_wire'):
+            if isinstance(item, tuple):
+                item = SimPhysicsTelemetryPayload(*item)
+            elif isinstance(item, dict):
+                item = SimPhysicsTelemetryPayload(**item)
+            else:
+                item = SimPhysicsTelemetryPayload(item)
+        data.extend(item.pack_wire())
+        item = self.velocity
+        if not hasattr(item, 'pack_wire'):
+            if isinstance(item, tuple):
+                item = SimVelocityProvenancePayload(*item)
+            elif isinstance(item, dict):
+                item = SimVelocityProvenancePayload(**item)
+            else:
+                item = SimVelocityProvenancePayload(item)
+        data.extend(item.pack_wire())
+        item = self.brace
+        if not hasattr(item, 'pack_wire'):
+            if isinstance(item, tuple):
+                item = SimBraceTelemetryPayload(*item)
+            elif isinstance(item, dict):
+                item = SimBraceTelemetryPayload(**item)
+            else:
+                item = SimBraceTelemetryPayload(item)
+        data.extend(item.pack_wire())
+        item = self.recovery
+        if not hasattr(item, 'pack_wire'):
+            if isinstance(item, tuple):
+                item = SimRecoveryTelemetryPayload(*item)
+            elif isinstance(item, dict):
+                item = SimRecoveryTelemetryPayload(**item)
+            else:
+                item = SimRecoveryTelemetryPayload(item)
+        data.extend(item.pack_wire())
+        data.extend(struct.pack("<6x"))
+        item = self.stepper
+        if not hasattr(item, 'pack_wire'):
+            if isinstance(item, tuple):
+                item = SimStepperTelemetryPayload(*item)
+            elif isinstance(item, dict):
+                item = SimStepperTelemetryPayload(**item)
+            else:
+                item = SimStepperTelemetryPayload(item)
+        data.extend(item.pack_wire())
         return bytes(data)
 
     def pack(self) -> bytes:
@@ -618,9 +1109,35 @@ class SimulatorTelemetryPayload:
         sub_size = SystemTelemetryPayload.WIRE_SIZE
         system = SystemTelemetryPayload.unpack_wire(data[offset:offset+sub_size])
         offset += sub_size
-        seed, plant_pitch_deg, plant_pitch_rate_dps, plant_position_m, plant_velocity_mps, target_wheel_velocity, actual_wheel_velocity, plant_velocity_error, f_cmd, f_app, external_force_n, external_com_bias_rad, x_ddot, theta_ddot, phase_error_steps, missed_steps, traction_limit_n, motor_force_limit_n, total_mass_scale, pitch_inertia_scale, motor_max_force_n, motor_no_load_speed_mps, motor_velocity_damping, motor_tau_s, traction_coefficient, pitch_damping, cart_damping, phase_error_limit_steps, tire_stiffness_n_per_m, tire_damping_n_s_per_m, wheel_equivalent_mass_kg, force_saturated, emitted_step_velocity_sps, synthetic_estimator_velocity_sps, controller_feedback_velocity_sps, brace_enabled, brace_contact_active, brace_reserved, brace_pitch_deg, brace_penetration_deg, brace_torque_nm, recovery_command_active, fallover_inhibited, recovery_reserved, first_mass_moment_scale, stepper_current_limit_a, stepper_bus_voltage_v, stepper_traction_utilization, stepper_accumulated_slip_distance_m, stepper_summed_torque_nm, stepper_accumulated_cycle_slips_left, stepper_accumulated_cycle_slips_right, stepper_voltage_saturated_left, stepper_voltage_saturated_right, stepper_recovery_reserved = struct.unpack_from("<Iffffffffffffffffffffffffffffff?3xfff??Hfff??HffffffII??H4x", data, offset)
-        offset += struct.calcsize("<Iffffffffffffffffffffffffffffff?3xfff??Hfff??HffffffII??H4x")
-        return cls(system=system, seed=seed, plant_pitch_deg=plant_pitch_deg, plant_pitch_rate_dps=plant_pitch_rate_dps, plant_position_m=plant_position_m, plant_velocity_mps=plant_velocity_mps, target_wheel_velocity=target_wheel_velocity, actual_wheel_velocity=actual_wheel_velocity, plant_velocity_error=plant_velocity_error, f_cmd=f_cmd, f_app=f_app, external_force_n=external_force_n, external_com_bias_rad=external_com_bias_rad, x_ddot=x_ddot, theta_ddot=theta_ddot, phase_error_steps=phase_error_steps, missed_steps=missed_steps, traction_limit_n=traction_limit_n, motor_force_limit_n=motor_force_limit_n, total_mass_scale=total_mass_scale, pitch_inertia_scale=pitch_inertia_scale, motor_max_force_n=motor_max_force_n, motor_no_load_speed_mps=motor_no_load_speed_mps, motor_velocity_damping=motor_velocity_damping, motor_tau_s=motor_tau_s, traction_coefficient=traction_coefficient, pitch_damping=pitch_damping, cart_damping=cart_damping, phase_error_limit_steps=phase_error_limit_steps, tire_stiffness_n_per_m=tire_stiffness_n_per_m, tire_damping_n_s_per_m=tire_damping_n_s_per_m, wheel_equivalent_mass_kg=wheel_equivalent_mass_kg, force_saturated=force_saturated, emitted_step_velocity_sps=emitted_step_velocity_sps, synthetic_estimator_velocity_sps=synthetic_estimator_velocity_sps, controller_feedback_velocity_sps=controller_feedback_velocity_sps, brace_enabled=brace_enabled, brace_contact_active=brace_contact_active, brace_reserved=brace_reserved, brace_pitch_deg=brace_pitch_deg, brace_penetration_deg=brace_penetration_deg, brace_torque_nm=brace_torque_nm, recovery_command_active=recovery_command_active, fallover_inhibited=fallover_inhibited, recovery_reserved=recovery_reserved, first_mass_moment_scale=first_mass_moment_scale, stepper_current_limit_a=stepper_current_limit_a, stepper_bus_voltage_v=stepper_bus_voltage_v, stepper_traction_utilization=stepper_traction_utilization, stepper_accumulated_slip_distance_m=stepper_accumulated_slip_distance_m, stepper_summed_torque_nm=stepper_summed_torque_nm, stepper_accumulated_cycle_slips_left=stepper_accumulated_cycle_slips_left, stepper_accumulated_cycle_slips_right=stepper_accumulated_cycle_slips_right, stepper_voltage_saturated_left=stepper_voltage_saturated_left, stepper_voltage_saturated_right=stepper_voltage_saturated_right, stepper_recovery_reserved=stepper_recovery_reserved)
+        seed = struct.unpack_from("<I4x", data, offset)[0]
+        offset += struct.calcsize("<I4x")
+        sub_size = SimPlantTelemetryPayload.WIRE_SIZE
+        plant = SimPlantTelemetryPayload.unpack_wire(data[offset:offset+sub_size])
+        offset += sub_size
+        sub_size = SimDriveTelemetryPayload.WIRE_SIZE
+        drive = SimDriveTelemetryPayload.unpack_wire(data[offset:offset+sub_size])
+        offset += sub_size
+        sub_size = SimMassScaleTelemetryPayload.WIRE_SIZE
+        mass_scale = SimMassScaleTelemetryPayload.unpack_wire(data[offset:offset+sub_size])
+        offset += sub_size
+        sub_size = SimPhysicsTelemetryPayload.WIRE_SIZE
+        physics = SimPhysicsTelemetryPayload.unpack_wire(data[offset:offset+sub_size])
+        offset += sub_size
+        sub_size = SimVelocityProvenancePayload.WIRE_SIZE
+        velocity = SimVelocityProvenancePayload.unpack_wire(data[offset:offset+sub_size])
+        offset += sub_size
+        sub_size = SimBraceTelemetryPayload.WIRE_SIZE
+        brace = SimBraceTelemetryPayload.unpack_wire(data[offset:offset+sub_size])
+        offset += sub_size
+        sub_size = SimRecoveryTelemetryPayload.WIRE_SIZE
+        recovery = SimRecoveryTelemetryPayload.unpack_wire(data[offset:offset+sub_size])
+        offset += sub_size
+        struct.unpack_from("<6x", data, offset)
+        offset += struct.calcsize("<6x")
+        sub_size = SimStepperTelemetryPayload.WIRE_SIZE
+        stepper = SimStepperTelemetryPayload.unpack_wire(data[offset:offset+sub_size])
+        offset += sub_size
+        return cls(system=system, seed=seed, plant=plant, drive=drive, mass_scale=mass_scale, physics=physics, velocity=velocity, brace=brace, recovery=recovery, stepper=stepper)
 
     @classmethod
     def unpack(cls, data: bytes) -> "SimulatorTelemetryPayload":
@@ -649,48 +1166,6 @@ class JoystickCommandPayload:
 
     @classmethod
     def unpack(cls, data: bytes) -> "JoystickCommandPayload":
-        return cls.unpack_wire(data)
-
-@dataclass
-class ConfigPidValuesPayload:
-    WIRE_SIZE = 152
-    drive_max_velocity_mps: float
-    velocity_gain_per_s: float
-    velocity_feedback_cutoff_hz: float
-    outer_pitch_limit_deg: float
-    fixed_com_trim_deg: float
-    adaptive_com_trim_enabled: float
-    adaptive_com_trim_gain_deg_per_mps_s: float
-    adaptive_com_trim_limit_deg: float
-    turn_max_sps: float
-    balance_max_sps: float
-    pitch_gain: float
-    pitch_rate_gain: float
-    pitch_accel_gain: float
-    planner_max_acceleration_mps2: float
-    planner_max_deceleration_mps2: float
-    planner_max_jerk_mps3: float
-    velocity_i_gain_per_s2: float
-    velocity_i_leak_time_s: float
-    velocity_i_acceleration_limit_mps2: float
-
-    def pack_wire(self) -> bytes:
-        data = bytearray()
-        data.extend(struct.pack("<ddddddddddddddddddd", self.drive_max_velocity_mps, self.velocity_gain_per_s, self.velocity_feedback_cutoff_hz, self.outer_pitch_limit_deg, self.fixed_com_trim_deg, self.adaptive_com_trim_enabled, self.adaptive_com_trim_gain_deg_per_mps_s, self.adaptive_com_trim_limit_deg, self.turn_max_sps, self.balance_max_sps, self.pitch_gain, self.pitch_rate_gain, self.pitch_accel_gain, self.planner_max_acceleration_mps2, self.planner_max_deceleration_mps2, self.planner_max_jerk_mps3, self.velocity_i_gain_per_s2, self.velocity_i_leak_time_s, self.velocity_i_acceleration_limit_mps2))
-        return bytes(data)
-
-    def pack(self) -> bytes:
-        return self.pack_wire()
-
-    @classmethod
-    def unpack_wire(cls, data: bytes) -> "ConfigPidValuesPayload":
-        offset = 0
-        drive_max_velocity_mps, velocity_gain_per_s, velocity_feedback_cutoff_hz, outer_pitch_limit_deg, fixed_com_trim_deg, adaptive_com_trim_enabled, adaptive_com_trim_gain_deg_per_mps_s, adaptive_com_trim_limit_deg, turn_max_sps, balance_max_sps, pitch_gain, pitch_rate_gain, pitch_accel_gain, planner_max_acceleration_mps2, planner_max_deceleration_mps2, planner_max_jerk_mps3, velocity_i_gain_per_s2, velocity_i_leak_time_s, velocity_i_acceleration_limit_mps2 = struct.unpack_from("<ddddddddddddddddddd", data, offset)
-        offset += struct.calcsize("<ddddddddddddddddddd")
-        return cls(drive_max_velocity_mps=drive_max_velocity_mps, velocity_gain_per_s=velocity_gain_per_s, velocity_feedback_cutoff_hz=velocity_feedback_cutoff_hz, outer_pitch_limit_deg=outer_pitch_limit_deg, fixed_com_trim_deg=fixed_com_trim_deg, adaptive_com_trim_enabled=adaptive_com_trim_enabled, adaptive_com_trim_gain_deg_per_mps_s=adaptive_com_trim_gain_deg_per_mps_s, adaptive_com_trim_limit_deg=adaptive_com_trim_limit_deg, turn_max_sps=turn_max_sps, balance_max_sps=balance_max_sps, pitch_gain=pitch_gain, pitch_rate_gain=pitch_rate_gain, pitch_accel_gain=pitch_accel_gain, planner_max_acceleration_mps2=planner_max_acceleration_mps2, planner_max_deceleration_mps2=planner_max_deceleration_mps2, planner_max_jerk_mps3=planner_max_jerk_mps3, velocity_i_gain_per_s2=velocity_i_gain_per_s2, velocity_i_leak_time_s=velocity_i_leak_time_s, velocity_i_acceleration_limit_mps2=velocity_i_acceleration_limit_mps2)
-
-    @classmethod
-    def unpack(cls, data: bytes) -> "ConfigPidValuesPayload":
         return cls.unpack_wire(data)
 
 @dataclass
@@ -789,16 +1264,16 @@ MESSAGE_BY_ID = {
 PAYLOAD_SIZE_BY_ID = {
     MsgId.PhysicsTick: 16,
     MsgId.MotorTargets: 16,
-    MsgId.SystemTelemetry: 392,
+    MsgId.SystemTelemetry: 576,
     MsgId.SimStartRun: 1288,
     MsgId.SimStartAck: 8,
     MsgId.SimStopRun: 4,
     MsgId.SimRunDone: 96,
     MsgId.ImuRawData: 56,
-    MsgId.SimulatorTelemetry: 592,
+    MsgId.SimulatorTelemetry: 960,
     MsgId.ExternalJoystickCommand: 16,
     MsgId.PidConfigOverride: 160,
     MsgId.PidConfigStatus: 160,
 }
 
-PROTOCOL_HASH = "85ce2b2c9452f623"
+PROTOCOL_HASH = "d297f6d60efb1cc7"

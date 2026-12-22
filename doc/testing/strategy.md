@@ -15,8 +15,8 @@ These terms refer to different layers of the same validation workflow:
   `tests/python/test_sim_scenarios.py`. Each scenario is parameterized over both `DirectActuator`
   and `StepperPhaseElectrical` with explicit PID files. This is the maintained source of truth for
   cross-model controller behavior; the DirectActuator scope remains in the same Python suite.
-- **DirectActuator** — the current-force reference profile. Renaming `IdealForce` to
-  `DirectActuator` did not remove its behavioral scenarios or its strict 50° boundary xfail.
+- **DirectActuator** — the current-force reference profile retained alongside
+  `StepperPhaseElectrical` for cross-model behavioral comparison.
 - **Transfer matrix** — the legacy seven-case catalog used by the simulator CLI, UDP artifact
   workflow, tuner, and fuzz harnesses: four nominal cases plus three actuator-stress cases. It is
   retained for those interfaces and is not cross-model controller acceptance evidence.
@@ -101,7 +101,7 @@ Each output directory must be new. Start with `report.md`, then use `summary.jso
 metrics, first event times, failures and numeric changes. Each case retains a full 400 Hz
 `timeline.csv` with its input metadata. The case comes from
 [`tools/benchmark_simulator.py`](../../tools/benchmark_simulator.py) and the simulator-only
-fixtures live in [the host runner](../../tests/simulator_benchmark_main.cpp).
+fixtures live in [the host runner](../../tests/simulator/simulator_benchmark_main.cpp).
 Use `--pid FILE` for another validated profile or `--binary PATH` for another build.
 
 - A standalone run reports all unmet goals and returns success if it completed. Use
@@ -186,11 +186,17 @@ model. These are discrete test points, not calibrated hardware limits.
 
 ### COM trim comparison
 
-Balance the physical assembly first. Use zero fixed trim to check how well the
-velocity loop handles residual imbalance. The electrical regressions apply
-±0.004 rad for 60 s without trim. The root profile allows 15 cm of travel and
-2 mm/s of mean drift over the last 5 s. The authority PI profile allows 5 cm
-and 1 mm/s. Larger offsets can still cause sustained creep.
+Set `fixed_com_trim_deg` to the signed body pitch at which the COM is over
+the axle. A +2° forward COM offset needs −2° of trim. Recheck the setting
+after a change to the battery, weights or payload. Aim for less than 0.5°
+of residual error. Leave IMU orientation and adaptive trim unchanged.
+
+The electrical tests cover ±0.004 rad without trim, ±0.05 rad with matching
+trim, and ±2.5° of trim with both signs of 0.5° residual error. At the error
+boundary the root profile allows 15 cm of travel in 60 s and 2 mm/s of mean
+drift over the final 5 s. Signed translation is also checked with ±3° of
+trim and 15 ms of added IMU delay. Recovery settling uses lean relative to
+equilibrium. The physical brace angle and travel limit still apply.
 
 The comparison below predates removal of the adaptive learner. It integrated
 residual speed at neutral. Its trust flag indicated convergence of a filtered
@@ -355,11 +361,9 @@ Key files:
   verifies the `sil_app` control path with injected tick/IMU traffic
 - `tests/python/test_sim_scenarios.py`
   is the shared behavioral source of truth. It evaluates the maintained scenarios against both
-  explicit model/PID pairs, retains the 50-degree estimator-limited boundary xfail, and keeps
-  transport/actuator-specific tests separate
+  explicit model/PID pairs and keeps transport/actuator-specific tests separate
 - `tests/python/conftest.py`
-  applies centralized strict model-specific xfails and writes the machine-readable and
-  human-readable behavioral matrix under `build/sim/`
+  writes the machine-readable and human-readable behavioral matrix under `build/sim/`
 - `tests/python/test_simulator_main_artifacts.py`
   checks protocol behavior, stride-invariant summaries, and exact direct-versus-real-UDP timeline
   hashes for a representative transfer scenario
@@ -462,8 +466,8 @@ The human-readable matrix is:
 | Nominal | `nominal_release_pos`, `nominal_release_neg` | `nominal_push_symmetric` | `nominal_drive_bidirectional` | 20 s for release/push; 23 s for drive |
 | Actuator stress | `actuator_stress_release` | `actuator_stress_push_symmetric` | `actuator_stress_drive_bidirectional` | 20 s for release/push; 23 s for drive |
 
-The source of truth is [`transfer_scenario_set()`](../../tests/simulator/simulator_runner.cpp), and
-the shared hard decision is [`evaluate_transfer_scenario()`](../../tests/simulator/simulator_runner.cpp).
+The source of truth is [`transfer_scenario_set()`](../../tests/simulator/evaluation/simulator_runner.cpp), and
+the shared hard decision is [`evaluate_transfer_scenario()`](../../tests/simulator/evaluation/simulator_runner.cpp).
 The separate `simulator_scenario_set()` APIs contain required, capability, slow-push, and tuning
 scenarios; they are not additional transfer-matrix cases.
 

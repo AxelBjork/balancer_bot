@@ -1,6 +1,6 @@
-#include "simulator/balancer_simulator.h"
-#include "simulator/simulator_runner.h"
-#include "simulator/stepper_phase_actuator.h"
+#include "simulator/plant/balancer_simulator.h"
+#include "simulator/evaluation/simulator_runner.h"
+#include "simulator/plant/stepper_phase_actuator.h"
 
 #include <gtest/gtest.h>
 
@@ -1023,7 +1023,7 @@ TEST(StepperPhaseModelTest, PositivePhaseTorqueHasCorrectGeneralizedForceSigns) 
   simulator.set_emitted_motor_steps(1.0, 1.0);
   simulator.step(0.0025);
 
-  EXPECT_GT(simulator.diagnostics().stepper_summed_torque_nm, 0.0);
+  EXPECT_GT(simulator.diagnostics().stepper.summed_torque_nm, 0.0);
   EXPECT_GT(simulator.state().velocity, 0.0);
   EXPECT_LT(simulator.state().pitch_rate, 0.0);
 }
@@ -1045,29 +1045,29 @@ TEST(StepperPhaseModelTest, SingleOneThirtySecondStepHasAnalyticalTorqueAndAccel
       BalancerSimulator::HardwareNominal::stepper_peak_torque_nm_per_motor *
       std::sin(expected_electrical_step);
   const auto& diagnostics = simulator.diagnostics();
-  EXPECT_NEAR(diagnostics.stepper_commanded_field_angle_left_rad,
+  EXPECT_NEAR(diagnostics.stepper.left.phase.commanded_field_angle_rad,
               0.05625 * kPi / 180.0, 1e-15);
-  EXPECT_NEAR(diagnostics.stepper_commanded_field_electrical_angle_left_rad,
+  EXPECT_NEAR(diagnostics.stepper.left.phase.commanded_field_electrical_angle_rad,
               expected_electrical_step, 1e-14);
-  EXPECT_NEAR(diagnostics.stepper_electrical_phase_error_left_rad,
+  EXPECT_NEAR(diagnostics.stepper.left.phase.electrical_phase_error_rad,
               expected_electrical_step, 1e-14);
-  EXPECT_NEAR(diagnostics.stepper_torque_left_nm, expected_motor_torque, 1e-12);
-  EXPECT_NEAR(diagnostics.stepper_torque_right_nm, expected_motor_torque, 1e-12);
-  EXPECT_NEAR(diagnostics.stepper_summed_torque_nm, 2.0 * expected_motor_torque, 1e-12);
-  EXPECT_GT(diagnostics.x_ddot, 0.0);
-  EXPECT_LT(diagnostics.theta_ddot, 0.0);
+  EXPECT_NEAR(diagnostics.stepper.left.wheel.torque_nm, expected_motor_torque, 1e-12);
+  EXPECT_NEAR(diagnostics.stepper.right.wheel.torque_nm, expected_motor_torque, 1e-12);
+  EXPECT_NEAR(diagnostics.stepper.summed_torque_nm, 2.0 * expected_motor_torque, 1e-12);
+  EXPECT_GT(diagnostics.plant.x_ddot, 0.0);
+  EXPECT_LT(diagnostics.plant.theta_ddot, 0.0);
 
   std::cout << "stepper_single_step"
             << " field_mechanical_deg="
-            << diagnostics.stepper_commanded_field_angle_left_rad * 180.0 / kPi
+            << diagnostics.stepper.left.phase.commanded_field_angle_rad * 180.0 / kPi
             << " field_electrical_deg="
-            << diagnostics.stepper_commanded_field_electrical_angle_left_rad * 180.0 / kPi
+            << diagnostics.stepper.left.phase.commanded_field_electrical_angle_rad * 180.0 / kPi
             << " phase_error_deg="
-            << diagnostics.stepper_electrical_phase_error_left_rad * 180.0 / kPi
-            << " torque_per_motor_nm=" << diagnostics.stepper_torque_left_nm
-            << " total_torque_nm=" << diagnostics.stepper_summed_torque_nm
-            << " x_ddot_mps2=" << diagnostics.x_ddot
-            << " pitch_ddot_rad_s2=" << diagnostics.theta_ddot << '\n';
+            << diagnostics.stepper.left.phase.electrical_phase_error_rad * 180.0 / kPi
+            << " torque_per_motor_nm=" << diagnostics.stepper.left.wheel.torque_nm
+            << " total_torque_nm=" << diagnostics.stepper.summed_torque_nm
+            << " x_ddot_mps2=" << diagnostics.plant.x_ddot
+            << " pitch_ddot_rad_s2=" << diagnostics.plant.theta_ddot << '\n';
 }
 
 TEST(StepperPhaseModelTest, DirectTorqueMatchesPhaseTorqueAtMechanicalInterface) {
@@ -1081,21 +1081,21 @@ TEST(StepperPhaseModelTest, DirectTorqueMatchesPhaseTorqueAtMechanicalInterface)
   BalancerSimulator phase_simulator(config);
   phase_simulator.set_emitted_motor_steps(1.0, 1.0);
   phase_simulator.step(1e-6);
-  const double left_torque = phase_simulator.diagnostics().stepper_torque_left_nm;
-  const double right_torque = phase_simulator.diagnostics().stepper_torque_right_nm;
+  const double left_torque = phase_simulator.diagnostics().stepper.left.wheel.torque_nm;
+  const double right_torque = phase_simulator.diagnostics().stepper.right.wheel.torque_nm;
 
   BalancerSimulator direct_simulator(config);
   direct_simulator.set_stepper_direct_torque_for_test(left_torque, right_torque);
   direct_simulator.step(1e-6);
 
-  EXPECT_NEAR(direct_simulator.diagnostics().x_ddot, phase_simulator.diagnostics().x_ddot,
+  EXPECT_NEAR(direct_simulator.diagnostics().plant.x_ddot, phase_simulator.diagnostics().plant.x_ddot,
               1e-10);
-  EXPECT_NEAR(direct_simulator.diagnostics().theta_ddot,
-              phase_simulator.diagnostics().theta_ddot, 1e-10);
+  EXPECT_NEAR(direct_simulator.diagnostics().plant.theta_ddot,
+              phase_simulator.diagnostics().plant.theta_ddot, 1e-10);
   EXPECT_NEAR(direct_simulator.state().velocity, phase_simulator.state().velocity, 1e-14);
   EXPECT_NEAR(direct_simulator.state().pitch_rate, phase_simulator.state().pitch_rate, 1e-14);
-  EXPECT_NEAR(direct_simulator.diagnostics().stepper_torque_left_nm, left_torque, 1e-12);
-  EXPECT_NEAR(direct_simulator.diagnostics().stepper_torque_right_nm, right_torque, 1e-12);
+  EXPECT_NEAR(direct_simulator.diagnostics().stepper.left.wheel.torque_nm, left_torque, 1e-12);
+  EXPECT_NEAR(direct_simulator.diagnostics().stepper.right.wheel.torque_nm, right_torque, 1e-12);
 }
 
 TEST(StepperPhaseModelTest, MassMatrixUsesAbsoluteWheelRotorKineticCoordinate) {
@@ -1178,11 +1178,11 @@ TEST(StepperPhaseModelTest, GravityOnlyAccelerationMatchesIndependentBalanceDeri
         physics, pitch_rad, 0.0);
     simulator.step(1.0e-8);
 
-    EXPECT_NEAR(simulator.diagnostics().x_ddot, expected.x_ddot, 1.0e-8) << pitch_deg;
-    EXPECT_NEAR(simulator.diagnostics().theta_ddot, expected.pitch_ddot, 1.0e-7)
+    EXPECT_NEAR(simulator.diagnostics().plant.x_ddot, expected.x_ddot, 1.0e-8) << pitch_deg;
+    EXPECT_NEAR(simulator.diagnostics().plant.theta_ddot, expected.pitch_ddot, 1.0e-7)
         << pitch_deg;
-    EXPECT_EQ(std::signbit(simulator.diagnostics().x_ddot), std::signbit(expected.x_ddot));
-    EXPECT_EQ(std::signbit(simulator.diagnostics().theta_ddot),
+    EXPECT_EQ(std::signbit(simulator.diagnostics().plant.x_ddot), std::signbit(expected.x_ddot));
+    EXPECT_EQ(std::signbit(simulator.diagnostics().plant.theta_ddot),
               std::signbit(expected.pitch_ddot));
   }
 }
@@ -1209,12 +1209,12 @@ TEST(StepperPhaseModelTest, KnownMotorTorqueMatchesIndependentBalanceDerivation)
         physics, 0.0, 2.0 * torque_per_motor_nm);
     simulator.step(1.0e-8);
 
-    EXPECT_NEAR(simulator.diagnostics().x_ddot, expected.x_ddot, 1.0e-8)
+    EXPECT_NEAR(simulator.diagnostics().plant.x_ddot, expected.x_ddot, 1.0e-8)
         << torque_per_motor_nm;
-    EXPECT_NEAR(simulator.diagnostics().theta_ddot, expected.pitch_ddot, 1.0e-7)
+    EXPECT_NEAR(simulator.diagnostics().plant.theta_ddot, expected.pitch_ddot, 1.0e-7)
         << torque_per_motor_nm;
-    EXPECT_EQ(std::signbit(simulator.diagnostics().x_ddot), std::signbit(expected.x_ddot));
-    EXPECT_EQ(std::signbit(simulator.diagnostics().theta_ddot),
+    EXPECT_EQ(std::signbit(simulator.diagnostics().plant.x_ddot), std::signbit(expected.x_ddot));
+    EXPECT_EQ(std::signbit(simulator.diagnostics().plant.theta_ddot),
               std::signbit(expected.pitch_ddot));
   }
 }
@@ -1252,8 +1252,8 @@ TEST(StepperPhaseModelTest, QuasiStaticLeanTorqueHasExpectedAngularEquilibrium) 
 
     const double expected_x_ddot = required_total_torque /
                                    (Nominal::stepper_phase_wheel_radius * matrix.d11);
-    EXPECT_NEAR(simulator.diagnostics().theta_ddot, 0.0, 1.0e-7) << pitch_deg;
-    EXPECT_NEAR(simulator.diagnostics().x_ddot, expected_x_ddot, 1.0e-7) << pitch_deg;
+    EXPECT_NEAR(simulator.diagnostics().plant.theta_ddot, 0.0, 1.0e-7) << pitch_deg;
+    EXPECT_NEAR(simulator.diagnostics().plant.x_ddot, expected_x_ddot, 1.0e-7) << pitch_deg;
 
     for (int sample = 0; sample < 1000; ++sample) {
       simulator.step(1.0e-5);
@@ -1386,23 +1386,23 @@ TEST(StepperPhaseModelTest, FixedPhaseTorqueSweepMatchesSineAndMechanicalSigns) 
     simulator.set_stepper_direct_torque_for_test(expected_torque, expected_torque);
     simulator.step(1e-6);
 
-    EXPECT_NEAR(simulator.diagnostics().stepper_torque_left_nm, expected_torque, 1e-12);
-    EXPECT_NEAR(simulator.diagnostics().stepper_torque_right_nm, expected_torque, 1e-12);
-    EXPECT_NEAR(simulator.diagnostics().stepper_summed_torque_nm, 2.0 * expected_torque,
+    EXPECT_NEAR(simulator.diagnostics().stepper.left.wheel.torque_nm, expected_torque, 1e-12);
+    EXPECT_NEAR(simulator.diagnostics().stepper.right.wheel.torque_nm, expected_torque, 1e-12);
+    EXPECT_NEAR(simulator.diagnostics().stepper.summed_torque_nm, 2.0 * expected_torque,
                 1e-12);
     if (phase_error_deg > 0.0) {
-      EXPECT_GT(simulator.diagnostics().x_ddot, 0.0);
-      EXPECT_LT(simulator.diagnostics().theta_ddot, 0.0);
+      EXPECT_GT(simulator.diagnostics().plant.x_ddot, 0.0);
+      EXPECT_LT(simulator.diagnostics().plant.theta_ddot, 0.0);
     } else {
-      EXPECT_LT(simulator.diagnostics().x_ddot, 0.0);
-      EXPECT_GT(simulator.diagnostics().theta_ddot, 0.0);
+      EXPECT_LT(simulator.diagnostics().plant.x_ddot, 0.0);
+      EXPECT_GT(simulator.diagnostics().plant.theta_ddot, 0.0);
     }
     std::cout << "stepper_fixed_phase phase_error_deg=" << phase_error_deg
               << " expected_torque_per_motor_nm=" << expected_torque
               << " actual_torque_per_motor_nm="
-              << simulator.diagnostics().stepper_torque_left_nm
-              << " x_ddot_mps2=" << simulator.diagnostics().x_ddot
-              << " pitch_ddot_rad_s2=" << simulator.diagnostics().theta_ddot << '\n';
+              << simulator.diagnostics().stepper.left.wheel.torque_nm
+              << " x_ddot_mps2=" << simulator.diagnostics().plant.x_ddot
+              << " pitch_ddot_rad_s2=" << simulator.diagnostics().plant.theta_ddot << '\n';
   }
 }
 
@@ -1451,9 +1451,9 @@ TEST(StepperPhaseModelTest, DampingOffPreservesInstantaneousTorqueSigns) {
   BalancerSimulator simulator(config);
   simulator.set_emitted_motor_steps(1.0, 1.0);
   simulator.step(1e-6);
-  EXPECT_GT(simulator.diagnostics().x_ddot, 0.0);
-  EXPECT_LT(simulator.diagnostics().theta_ddot, 0.0);
-  EXPECT_GT(simulator.diagnostics().stepper_summed_torque_nm, 0.0);
+  EXPECT_GT(simulator.diagnostics().plant.x_ddot, 0.0);
+  EXPECT_LT(simulator.diagnostics().plant.theta_ddot, 0.0);
+  EXPECT_GT(simulator.diagnostics().stepper.summed_torque_nm, 0.0);
 }
 
 TEST(StepperPhaseActuatorTest, CommandDoesNotForceRotorToFollowAnAggressiveField) {
@@ -1527,15 +1527,15 @@ TEST(StepperPhaseModelTest, RecoveryStatesExposeFieldRotorAndMechanicalVelocityS
       double max_phase_error = 0.0;
       double max_velocity_difference = 0.0;
       for (const auto& row : result.rows) {
-        max_torque = std::max(max_torque, std::abs(row.stepper_summed_torque_nm));
+        max_torque = std::max(max_torque, std::abs(row.diagnostics.stepper.summed_torque_nm));
         max_phase_error = std::max(
             max_phase_error,
-            std::max(std::abs(row.stepper_electrical_phase_error_left_rad),
-                     std::abs(row.stepper_electrical_phase_error_right_rad)));
+            std::max(std::abs(row.diagnostics.stepper.left.phase.electrical_phase_error_rad),
+                     std::abs(row.diagnostics.stepper.right.phase.electrical_phase_error_rad)));
         max_velocity_difference = std::max(
             max_velocity_difference,
-            std::abs(row.stepper_commanded_field_velocity_mps -
-                     row.stepper_actual_wheel_velocity_mps));
+            std::abs(row.diagnostics.stepper.commanded_field_velocity_mps -
+                     row.diagnostics.stepper.actual_wheel_velocity_mps));
       }
       EXPECT_LE(max_torque, 0.90 + 1e-9);
       EXPECT_TRUE(std::isfinite(max_phase_error));
@@ -1547,7 +1547,7 @@ TEST(StepperPhaseModelTest, RecoveryStatesExposeFieldRotorAndMechanicalVelocityS
                 << " max_phase_error_rad=" << max_phase_error
                 << " max_field_wheel_velocity_difference_mps=" << max_velocity_difference
                 << " final_chassis_velocity_sps="
-                << result.rows.back().stepper_chassis_velocity_mps /
+                << result.rows.back().diagnostics.stepper.chassis_velocity_mps /
                        BalancerSimulator::HardwareNominal::stepper_phase_meters_per_step
                 << '\n';
     }
@@ -1575,8 +1575,8 @@ TEST(StepperPhaseModelTest, ContinuousAndDiscreteFieldRecoveryAreReportedSeparat
       double value = 0.0;
       for (const auto& row : result.rows) {
         value = std::max(value,
-                         std::max(std::abs(row.stepper_electrical_phase_error_left_rad),
-                                  std::abs(row.stepper_electrical_phase_error_right_rad)));
+                         std::max(std::abs(row.diagnostics.stepper.left.phase.electrical_phase_error_rad),
+                                  std::abs(row.diagnostics.stepper.right.phase.electrical_phase_error_rad)));
       }
       return value;
     };
@@ -1610,16 +1610,16 @@ TEST(StepperPhaseModelTest, FirstHundredMillisecondsExposeCausalResponseTrace) {
                 "rotor_electrical_rad,phase_error_rad,torque_nm,x_ddot_mps2,pitch_ddot_rad_s2"
              << '\n';
   for (const auto& row : result.rows) {
-    std::cout << "stepper_causal_trace row=" << row.sim_time_s << ',' << row.plant_pitch_deg
-              << ',' << row.plant_pitch_rate_dps << ',' << row.fused_pitch_deg << ','
-              << row.pitch_error_deg << ',' << row.pitch_feedback_sps << ','
-              << row.pitch_rate_feedback_sps << ',' << row.left_sps << ','
-              << row.stepper_commanded_field_angle_left_rad << ','
-              << row.stepper_commanded_field_electrical_angle_left_rad << ','
-              << row.stepper_actual_relative_angle_left_rad << ','
-              << row.stepper_actual_rotor_electrical_angle_left_rad << ','
-              << row.stepper_electrical_phase_error_left_rad << ','
-              << row.stepper_torque_left_nm << ',' << row.x_ddot << ',' << row.theta_ddot
+    std::cout << "stepper_causal_trace row=" << row.sim_time_s << ',' << row.plant.pitch_deg
+              << ',' << row.plant.pitch_rate_dps << ',' << row.controller.imu.fused_pitch_deg << ','
+              << row.controller.attitude.pitch_error_deg << ',' << row.controller.balance.pitch_feedback_sps << ','
+              << row.controller.balance.pitch_rate_feedback_sps << ',' << row.motors.left_target_sps << ','
+              << row.diagnostics.stepper.left.phase.commanded_field_angle_rad << ','
+              << row.diagnostics.stepper.left.phase.commanded_field_electrical_angle_rad << ','
+              << row.diagnostics.stepper.left.phase.actual_relative_angle_rad << ','
+              << row.diagnostics.stepper.left.phase.actual_rotor_electrical_angle_rad << ','
+              << row.diagnostics.stepper.left.phase.electrical_phase_error_rad << ','
+              << row.diagnostics.stepper.left.wheel.torque_nm << ',' << row.diagnostics.plant.x_ddot << ',' << row.diagnostics.plant.theta_ddot
               << '\n';
   }
 }
@@ -1688,9 +1688,9 @@ TEST(StepperPhaseModelTest, ReferenceProfilesAndCompletedStepVelocityAreCompared
         wheel_velocity_mps.reserve(result.rows.size());
         for (const auto& row : result.rows) {
           const double completed_velocity =
-              row.raw_completed_velocity_sps *
+              row.controller.observer.raw_completed_velocity_sps *
               BalancerSimulator::HardwareNominal::stepper_phase_meters_per_step;
-          const double wheel_velocity = row.stepper_actual_wheel_velocity_mps;
+          const double wheel_velocity = row.diagnostics.stepper.actual_wheel_velocity_mps;
           completed_velocity_mps.push_back(completed_velocity);
           wheel_velocity_mps.push_back(wheel_velocity);
           max_completed_velocity_difference =
@@ -1700,15 +1700,15 @@ TEST(StepperPhaseModelTest, ReferenceProfilesAndCompletedStepVelocityAreCompared
               (completed_velocity - wheel_velocity) * (completed_velocity - wheel_velocity);
           max_phase_error = std::max(
               max_phase_error,
-              std::max(std::abs(row.stepper_electrical_phase_error_left_rad),
-                       std::abs(row.stepper_electrical_phase_error_right_rad)));
+              std::max(std::abs(row.diagnostics.stepper.left.phase.electrical_phase_error_rad),
+                       std::abs(row.diagnostics.stepper.right.phase.electrical_phase_error_rad)));
           max_field_velocity_difference = std::max(
               max_field_velocity_difference,
-              std::abs(row.stepper_commanded_field_velocity_mps -
-                       row.stepper_actual_wheel_velocity_mps));
+              std::abs(row.diagnostics.stepper.commanded_field_velocity_mps -
+                       row.diagnostics.stepper.actual_wheel_velocity_mps));
           max_chassis_velocity_sps = std::max(
               max_chassis_velocity_sps,
-                  std::abs(row.plant_velocity) /
+                  std::abs(row.plant.velocity_mps) /
                   BalancerSimulator::HardwareNominal::stepper_phase_meters_per_step);
         }
         const double completed_vs_wheel_rms =
@@ -1770,7 +1770,7 @@ TEST(StepperPhaseModelTest, ReferenceProfilesAndCompletedStepVelocityAreCompared
                   << " state_pitch_deg=" << state[0] << " state_velocity_sps=" << state[2]
                   << " fell=" << result.fell << " peak_pitch_deg=" << result.max_abs_pitch_deg
                   << " final_velocity_sps="
-                  << result.rows.back().plant_velocity /
+                  << result.rows.back().plant.velocity_mps /
                          BalancerSimulator::HardwareNominal::stepper_phase_meters_per_step
                   << " max_chassis_velocity_sps=" << max_chassis_velocity_sps
                   << " max_phase_error_rad=" << max_phase_error
@@ -1820,23 +1820,23 @@ TEST(StepperPhaseElectricalModelTest, RecoveryLadderAndVelocityDivergenceAreRepo
           for (const auto& row : result.rows) {
             max_current_error = std::max(
                 max_current_error,
-                std::max(std::abs(row.stepper_current_ref_a_left - row.stepper_current_a_left) +
-                             std::abs(row.stepper_current_ref_b_left - row.stepper_current_b_left),
-                         std::abs(row.stepper_current_ref_a_right - row.stepper_current_a_right) +
-                             std::abs(row.stepper_current_ref_b_right - row.stepper_current_b_right)));
+                std::max(std::abs(row.diagnostics.stepper.left.electrical.current_ref_a - row.diagnostics.stepper.left.electrical.current_a) +
+                             std::abs(row.diagnostics.stepper.left.electrical.current_ref_b - row.diagnostics.stepper.left.electrical.current_b),
+                         std::abs(row.diagnostics.stepper.right.electrical.current_ref_a - row.diagnostics.stepper.right.electrical.current_a) +
+                             std::abs(row.diagnostics.stepper.right.electrical.current_ref_b - row.diagnostics.stepper.right.electrical.current_b)));
             max_phase_error = std::max(
                 max_phase_error,
-                std::max(std::abs(row.stepper_electrical_phase_error_left_rad),
-                         std::abs(row.stepper_electrical_phase_error_right_rad)));
+                std::max(std::abs(row.diagnostics.stepper.left.phase.electrical_phase_error_rad),
+                         std::abs(row.diagnostics.stepper.right.phase.electrical_phase_error_rad)));
             max_field_wheel_velocity_error = std::max(
                 max_field_wheel_velocity_error,
-                std::abs(row.stepper_commanded_field_velocity_mps -
-                         row.stepper_actual_wheel_velocity_mps));
+                std::abs(row.diagnostics.stepper.commanded_field_velocity_mps -
+                         row.diagnostics.stepper.actual_wheel_velocity_mps));
             max_torque = std::max(max_torque,
-                                  std::max(std::abs(row.stepper_torque_left_nm),
-                                           std::abs(row.stepper_torque_right_nm)));
-            if (row.stepper_voltage_saturated_left > 0.5 ||
-                row.stepper_voltage_saturated_right > 0.5) {
+                                  std::max(std::abs(row.diagnostics.stepper.left.wheel.torque_nm),
+                                           std::abs(row.diagnostics.stepper.right.wheel.torque_nm)));
+            if (row.diagnostics.stepper.left.electrical.voltage_saturated > 0.5 ||
+                row.diagnostics.stepper.right.electrical.voltage_saturated > 0.5) {
               ++voltage_saturated_samples;
             }
           }
@@ -1885,7 +1885,7 @@ TEST(StepperPhaseElectricalModelTest, RecoveryLadderAndVelocityDivergenceAreRepo
                   << " pitch_deg=" << state[0] << " velocity_sps=" << state[2]
                   << " fell=" << result.fell << " peak_pitch_deg=" << result.max_abs_pitch_deg
                   << " final_velocity_sps="
-                  << result.rows.back().plant_velocity /
+                  << result.rows.back().plant.velocity_mps /
                          BalancerSimulator::HardwareNominal::stepper_phase_meters_per_step
                   << '\n';
       }
@@ -1906,15 +1906,15 @@ TEST(StepperPhaseElectricalModelTest, ElectricalTorqueUsesTheSameMechanicalInter
   BalancerSimulator electrical(config);
   electrical.set_emitted_motor_steps(1.0, 1.0);
   electrical.step(1e-6);
-  const double left_torque = electrical.diagnostics().stepper_torque_left_nm;
-  const double right_torque = electrical.diagnostics().stepper_torque_right_nm;
+  const double left_torque = electrical.diagnostics().stepper.left.wheel.torque_nm;
+  const double right_torque = electrical.diagnostics().stepper.right.wheel.torque_nm;
 
   BalancerSimulator direct(config);
   direct.set_stepper_direct_torque_for_test(left_torque, right_torque);
   direct.step(1e-6);
 
-  EXPECT_NEAR(direct.diagnostics().x_ddot, electrical.diagnostics().x_ddot, 1e-10);
-  EXPECT_NEAR(direct.diagnostics().theta_ddot, electrical.diagnostics().theta_ddot, 1e-10);
+  EXPECT_NEAR(direct.diagnostics().plant.x_ddot, electrical.diagnostics().plant.x_ddot, 1e-10);
+  EXPECT_NEAR(direct.diagnostics().plant.theta_ddot, electrical.diagnostics().plant.theta_ddot, 1e-10);
   EXPECT_NEAR(direct.state().velocity, electrical.state().velocity, 1e-14);
   EXPECT_NEAR(direct.state().pitch_rate, electrical.state().pitch_rate, 1e-14);
 }
@@ -2061,10 +2061,10 @@ TEST(StepperPhaseCharacterizationTest, DiagnosticMotorDampingQuantifiesRecoveryR
       double max_applied_force = 0.0;
       double max_relative_velocity = 0.0;
       for (const auto& row : result.rows) {
-        max_applied_force = std::max(max_applied_force, std::abs(row.applied_drive_force));
+        max_applied_force = std::max(max_applied_force, std::abs(row.diagnostics.drive.applied_drive_force));
         max_relative_velocity = std::max(
             max_relative_velocity,
-            std::abs(row.stepper_actual_wheel_velocity_mps) /
+            std::abs(row.diagnostics.stepper.actual_wheel_velocity_mps) /
                 BalancerSimulator::HardwareNominal::stepper_phase_wheel_radius);
       }
       std::cout << " pitch_deg=" << pitch_deg << " fell=" << result.fell
@@ -2099,11 +2099,11 @@ TEST(StepperPhaseCharacterizationTest, CurrentLimitRecoverySensitivityIsReported
       double max_torque = 0.0;
       for (const auto& row : result.rows) {
         max_phase = std::max(max_phase,
-                             std::max(std::abs(row.stepper_electrical_phase_error_left_rad),
-                                      std::abs(row.stepper_electrical_phase_error_right_rad)));
+                             std::max(std::abs(row.diagnostics.stepper.left.phase.electrical_phase_error_rad),
+                                      std::abs(row.diagnostics.stepper.right.phase.electrical_phase_error_rad)));
         max_torque = std::max(max_torque,
-                              std::max(std::abs(row.stepper_torque_left_nm),
-                                       std::abs(row.stepper_torque_right_nm)));
+                              std::max(std::abs(row.diagnostics.stepper.left.wheel.torque_nm),
+                                       std::abs(row.diagnostics.stepper.right.wheel.torque_nm)));
       }
       std::cout << "stepper_phase_recovery_current kp=" << pitch_gain
                 << " current_a=" << current_limit_a << " fell=" << result.fell
@@ -2128,6 +2128,7 @@ SimulatorRingdownSample run_converged_simulator_ringdown(double max_physical_ste
   // ringdown characterization.
   physics.contact.rolling_resistance_force_n = 0.0;
   physics.contact.static_breakaway_force_n = 0.0;
+  physics.stepper.phase_relative_damping_nm_s_per_rad = 0.0;
   physics.max_physical_integration_step_s = max_physical_step_s;
 
   BalancerSimulator::Config config;
@@ -2296,6 +2297,8 @@ TEST(SimulatorClockIsolationTest, SameStepEventStreamIsIndependentOfPollingBound
 TEST(StepperPhaseElectricalTuningTest, CorrectedPlantGainRegionAndRecoveryFrontier) {
   ScopedPidValues restore;
   ConfigPid::load((std::filesystem::path(BALANCER_REPO_ROOT) / "pid.conf").string());
+  // The symmetry sweep uses a centered plant.
+  ConfigPid::values.fixed_com_trim_deg = 0.0;
   ConfigPid::values.velocity_damping_per_s = 0.0;
   ConfigPid::values.velocity_pitch_limit_deg = 0.0;
   ConfigPid::values.pitch_accel_gain = 0.0;
@@ -2348,48 +2351,51 @@ TEST(StepperPhaseElectricalTuningTest, CorrectedPlantGainRegionAndRecoveryFronti
     bool have_torque_sign = false;
     for (std::size_t index = 0; index < metrics.result.rows.size(); ++index) {
       const auto& row = metrics.result.rows[index];
-      metrics.requested_peak_sps = std::max(metrics.requested_peak_sps, std::abs(row.u_sps));
-      requested_sps.push_back(std::abs(row.u_sps));
-      metrics.requested_unclamped_peak_sps =
-          std::max(metrics.requested_unclamped_peak_sps, std::abs(row.balance_unclamped_sps));
+      metrics.requested_peak_sps = std::max(
+          metrics.requested_peak_sps, std::abs(row.controller.u_sps));
+      requested_sps.push_back(std::abs(row.controller.u_sps));
+      metrics.requested_unclamped_peak_sps = std::max(
+          metrics.requested_unclamped_peak_sps,
+          std::abs(row.controller.balance.balance_unclamped_sps));
       metrics.emitted_peak_sps =
-          std::max(metrics.emitted_peak_sps, std::abs(row.left_slewed_sps));
-      emitted_sps.push_back(std::abs(row.left_slewed_sps));
+          std::max(metrics.emitted_peak_sps, std::abs(row.motors.left_slewed_sps));
+      emitted_sps.push_back(std::abs(row.motors.left_slewed_sps));
       metrics.phase_peak_rad =
           std::max(metrics.phase_peak_rad,
-                   std::max(std::abs(row.stepper_electrical_phase_error_left_rad),
-                            std::abs(row.stepper_electrical_phase_error_right_rad)));
+                   std::max(std::abs(row.diagnostics.stepper.left.phase.electrical_phase_error_rad),
+                            std::abs(row.diagnostics.stepper.right.phase.electrical_phase_error_rad)));
       metrics.torque_peak_nm_per_motor =
           std::max(metrics.torque_peak_nm_per_motor,
-                   std::max(std::abs(row.stepper_torque_left_nm),
-                            std::abs(row.stepper_torque_right_nm)));
+                   std::max(std::abs(row.diagnostics.stepper.left.wheel.torque_nm),
+                            std::abs(row.diagnostics.stepper.right.wheel.torque_nm)));
       metrics.field_wheel_velocity_difference_peak_mps =
           std::max(metrics.field_wheel_velocity_difference_peak_mps,
-                   std::abs(row.stepper_commanded_field_velocity_mps -
-                            row.stepper_actual_wheel_velocity_mps));
+                   std::abs(row.diagnostics.stepper.commanded_field_velocity_mps -
+                            row.diagnostics.stepper.actual_wheel_velocity_mps));
       metrics.current_error_peak_a =
           std::max(metrics.current_error_peak_a,
-                   std::max(std::abs(row.stepper_current_ref_a_left - row.stepper_current_a_left) +
-                                std::abs(row.stepper_current_ref_b_left - row.stepper_current_b_left),
-                            std::abs(row.stepper_current_ref_a_right -
-                                     row.stepper_current_a_right) +
-                                std::abs(row.stepper_current_ref_b_right -
-                                         row.stepper_current_b_right)));
-      if (row.command_saturated > 0.5) metrics.command_saturated_s += 1.0 / 400.0;
-      if (row.stepper_voltage_saturated_left > 0.5 ||
-          row.stepper_voltage_saturated_right > 0.5) {
+                   std::max(std::abs(row.diagnostics.stepper.left.electrical.current_ref_a - row.diagnostics.stepper.left.electrical.current_a) +
+                                std::abs(row.diagnostics.stepper.left.electrical.current_ref_b - row.diagnostics.stepper.left.electrical.current_b),
+                            std::abs(row.diagnostics.stepper.right.electrical.current_ref_a -
+                                     row.diagnostics.stepper.right.electrical.current_a) +
+                                std::abs(row.diagnostics.stepper.right.electrical.current_ref_b -
+                                         row.diagnostics.stepper.right.electrical.current_b)));
+      if (row.command_saturated) metrics.command_saturated_s += 1.0 / 400.0;
+      if (row.diagnostics.stepper.left.electrical.voltage_saturated > 0.5 ||
+          row.diagnostics.stepper.right.electrical.voltage_saturated > 0.5) {
         metrics.voltage_saturated_s += 1.0 / 400.0;
       }
       if (index > 0) {
         const auto& previous = metrics.result.rows[index - 1U];
         const double dt_s = row.sim_time_s - previous.sim_time_s;
         if (dt_s > 0.0) {
-          completed_sps.push_back(std::abs(row.left_actual_steps -
-                                           previous.left_actual_steps) /
+          completed_sps.push_back(std::abs(static_cast<double>(
+                                               row.motors.left_actual_steps -
+                                               previous.motors.left_actual_steps)) /
                                   dt_s);
         }
       }
-      const double torque = row.stepper_torque_left_nm;
+      const double torque = row.diagnostics.stepper.left.wheel.torque_nm;
       if (std::abs(torque) > 1.0e-8) {
         if (have_torque_sign && torque * previous_torque < 0.0 &&
             metrics.first_torque_reversal_ms < 0.0) {
@@ -2550,6 +2556,7 @@ TEST(StepperPhaseElectricalContactTest, HighTractionKeepsWheelSurfaceAndChassisT
   physics.body.cart_damping = 0.0;
   physics.contact.rolling_resistance_force_n = 0.0;
   physics.contact.static_breakaway_force_n = 0.0;
+  physics.stepper.phase_relative_damping_nm_s_per_rad = 0.0;
   physics.body.pitch_damping = 0.0;
   config.physics_override = physics;
 
@@ -2559,15 +2566,15 @@ TEST(StepperPhaseElectricalContactTest, HighTractionKeepsWheelSurfaceAndChassisT
   for (int sample = 0; sample < 5000; ++sample) {
     simulator.step(1.0e-5);
     maximum_slip = std::max(maximum_slip,
-                            std::abs(simulator.diagnostics().stepper_slip_velocity_mps));
+                            std::abs(simulator.diagnostics().stepper.slip_velocity_mps));
   }
 
   EXPECT_LT(maximum_slip, 1.0e-7);
-  EXPECT_FALSE(simulator.diagnostics().stepper_traction_saturated);
-  EXPECT_NEAR(simulator.diagnostics().stepper_wheel_surface_velocity_mps,
-              simulator.diagnostics().stepper_chassis_ground_velocity_mps, 1.0e-7);
-  EXPECT_LE(std::abs(simulator.diagnostics().stepper_actual_contact_force_n),
-            simulator.diagnostics().stepper_traction_limit_n + 1.0e-10);
+  EXPECT_FALSE(simulator.diagnostics().stepper.traction_saturated);
+  EXPECT_NEAR(simulator.diagnostics().stepper.wheel_surface_velocity_mps,
+              simulator.diagnostics().stepper.chassis_ground_velocity_mps, 1.0e-7);
+  EXPECT_LE(std::abs(simulator.diagnostics().stepper.actual_contact_force_n),
+            simulator.diagnostics().stepper.traction_limit_n + 1.0e-10);
 }
 
 TEST(StepperPhaseElectricalContactTest, FrameStepFeedbackIsIntegratedAtPhysicalTimeScale) {
@@ -2580,6 +2587,7 @@ TEST(StepperPhaseElectricalContactTest, FrameStepFeedbackIsIntegratedAtPhysicalT
   physics.body.cart_damping = 0.0;
   physics.contact.rolling_resistance_force_n = 0.0;
   physics.contact.static_breakaway_force_n = 0.0;
+  physics.stepper.phase_relative_damping_nm_s_per_rad = 0.0;
   physics.body.pitch_damping = 0.0;
   config.physics_override = physics;
 
@@ -2596,7 +2604,7 @@ TEST(StepperPhaseElectricalContactTest, FrameStepFeedbackIsIntegratedAtPhysicalT
   // cumulative STEP displacement belongs to the complete controller frame.
   // A frame update must therefore expose its average field speed, not a
   // fictitious first-substep impulse followed by zero field speed.
-  EXPECT_NEAR(simulator.diagnostics().stepper_commanded_field_velocity_mps,
+  EXPECT_NEAR(simulator.diagnostics().stepper.commanded_field_velocity_mps,
               kFieldSps * Config::meters_per_step, 1.0e-12);
   EXPECT_NEAR(simulator.stepper_phase_electrical_output().left.commanded_field_velocity_mps,
               kFieldSps * Config::meters_per_step, 1.0e-12);
@@ -2613,6 +2621,7 @@ TEST(StepperPhaseElectricalContactTest, LowTractionCreatesIndependentWheelSlip) 
   physics.body.cart_damping = 0.0;
   physics.contact.rolling_resistance_force_n = 0.0;
   physics.contact.static_breakaway_force_n = 0.0;
+  physics.stepper.phase_relative_damping_nm_s_per_rad = 0.0;
   physics.body.pitch_damping = 0.0;
   config.physics_override = physics;
 
@@ -2623,21 +2632,21 @@ TEST(StepperPhaseElectricalContactTest, LowTractionCreatesIndependentWheelSlip) 
   double maximum_utilization = 0.0;
   for (int sample = 0; sample < 5000; ++sample) {
     simulator.step(1.0e-5);
-    saw_traction_saturation |= simulator.diagnostics().stepper_traction_saturated;
+    saw_traction_saturation |= simulator.diagnostics().stepper.traction_saturated;
     maximum_slip = std::max(maximum_slip,
-                            std::abs(simulator.diagnostics().stepper_slip_velocity_mps));
+                            std::abs(simulator.diagnostics().stepper.slip_velocity_mps));
     maximum_utilization =
-        std::max(maximum_utilization, simulator.diagnostics().stepper_traction_utilization);
+        std::max(maximum_utilization, simulator.diagnostics().stepper.traction_utilization);
   }
 
   const auto& diagnostics = simulator.diagnostics();
   EXPECT_TRUE(saw_traction_saturation);
-  EXPECT_GT(diagnostics.stepper_accumulated_slip_distance_m, 0.0);
+  EXPECT_GT(diagnostics.stepper.accumulated_slip_distance_m, 0.0);
   EXPECT_GT(maximum_slip, 1.0e-5);
-  EXPECT_LE(std::abs(diagnostics.stepper_actual_contact_force_left_n),
-            diagnostics.stepper_traction_limit_left_n + 1.0e-10);
-  EXPECT_LE(std::abs(diagnostics.stepper_actual_contact_force_right_n),
-            diagnostics.stepper_traction_limit_right_n + 1.0e-10);
+  EXPECT_LE(std::abs(diagnostics.stepper.left.wheel.actual_contact_force_n),
+            diagnostics.stepper.left.wheel.traction_limit_n + 1.0e-10);
+  EXPECT_LE(std::abs(diagnostics.stepper.right.wheel.actual_contact_force_n),
+            diagnostics.stepper.right.wheel.traction_limit_n + 1.0e-10);
   EXPECT_GT(maximum_utilization, 1.0);
 }
 
@@ -2658,8 +2667,8 @@ TEST(StepperPhaseElectricalContactTest, TractionCoefficientChangesSlipResponse) 
     simulator.set_stepper_direct_torque_for_test(0.08, 0.08);
     for (int sample = 0; sample < 5000; ++sample) simulator.step(1.0e-5);
     return std::array<double, 3>{simulator.state().velocity,
-                                 simulator.diagnostics().stepper_accumulated_slip_distance_m,
-                                 simulator.diagnostics().stepper_traction_utilization};
+                                 simulator.diagnostics().stepper.accumulated_slip_distance_m,
+                                 simulator.diagnostics().stepper.traction_utilization};
   };
 
   const auto low = run(0.05);
@@ -2680,6 +2689,7 @@ TEST(StepperPhaseElectricalSynchronismTest, UnwrappedPhaseShowsCompleteElectrica
   physics.body.cart_damping = 0.0;
   physics.contact.rolling_resistance_force_n = 0.0;
   physics.contact.static_breakaway_force_n = 0.0;
+  physics.stepper.phase_relative_damping_nm_s_per_rad = 0.0;
   physics.body.pitch_damping = 0.0;
   config.physics_override = physics;
   BalancerSimulator simulator(config);
@@ -2688,11 +2698,11 @@ TEST(StepperPhaseElectricalSynchronismTest, UnwrappedPhaseShowsCompleteElectrica
   for (int sample = 0; sample < 250; ++sample) simulator.step(1.0e-3);
 
   const auto& diagnostics = simulator.diagnostics();
-  EXPECT_GT(std::abs(diagnostics.stepper_unwrapped_electrical_phase_error_left_rad),
+  EXPECT_GT(std::abs(diagnostics.stepper.left.phase.unwrapped_electrical_phase_error_rad),
             2.0 * kPi);
-  EXPECT_NE(diagnostics.stepper_electrical_cycle_index_left, 0.0);
-  EXPECT_GT(diagnostics.stepper_accumulated_electrical_cycle_slips_left, 0.0);
-  EXPECT_TRUE(diagnostics.stepper_electrical_cycle_slipped_left);
+  EXPECT_NE(diagnostics.stepper.left.phase.electrical_cycle_index, 0.0);
+  EXPECT_GT(diagnostics.stepper.left.phase.accumulated_electrical_cycle_slips, 0.0);
+  EXPECT_TRUE(diagnostics.stepper.left.phase.electrical_cycle_slipped);
 }
 
 }  // namespace

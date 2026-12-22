@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-#include "simulator/simulator_runner.h"
+#include "simulator/evaluation/simulator_runner.h"
 
 struct ScenarioMetrics {
   double peak_pitch_deg = 0.0;

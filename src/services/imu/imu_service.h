@@ -16,7 +16,7 @@ inline constexpr char kImuServiceDoc[] =
     "The hardware reader converts synchronized sensor samples into SI-valued robot axes and "
     "publishes `ImuRawData`. The reader configures the ISM330 gyroscope at 833 Hz with "
     "chip-side LPF1 enabled at 140 Hz and verifies the register readback. This service then "
-    "applies locked 26.9 Hz / 14 Hz and 33.4 Hz / 32 Hz gyro notches. The accelerometer retains its "
+    "applies fixed pitch gyro notches at 26.9, 33.4 and 14 Hz. The accelerometer retains its "
     "15 Hz two-pole low-pass and the gyro derivative retains its 10 Hz filter. Full-circle gravity pitch corrects "
     "short-term gyro prediction at 0.5 Hz, with each innovation limited symmetrically to 2.5 "
     "degrees so translation and motor vibration cannot abruptly steer attitude. The fixed notches "

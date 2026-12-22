@@ -82,9 +82,8 @@ and which conclusions they cannot support.
 - [Control and plant model](arch/control_plant.md) — the model-neutral mass/coordinate equations,
   velocity-reference outer-loop algebra, safety limits, and controller-facing plant mapping.
 - [Simulator behavioral matrix](testing/simulator_behavioral_matrix.md) — the shared controller-level
-  scenario slice evaluated against DirectActuator and StepperPhaseElectrical with explicit configs;
-  the same Python suite retains the full DirectActuator scope and the explicit 50-degree boundary
-  xfail.
+  scenario slice evaluated against DirectActuator and StepperPhaseElectrical with explicit configs,
+  plus the model-specific strict xfails tracked in the same Python suite.
 - [Testing strategy](testing/strategy.md) — canonical test-layer, transfer-validation, and artifact
   terminology.
 

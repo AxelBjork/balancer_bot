@@ -1,4 +1,4 @@
-#include "simulator/simulator_scheduler.h"
+#include "simulator/runtime/simulator_scheduler.h"
 
 #include <gtest/gtest.h>
 

@@ -102,21 +102,16 @@ using Subscribes = ipc::MsgList<MsgId::PhysicsTick, MsgId::ImuData, MsgId::Joyst
   uint64_t packet_seq_ = 0;
   uint64_t current_tick_timestamp_us_ = 0;
 
-  double last_left_sps_ = 0.0;
-  double last_right_sps_ = 0.0;
-  ipc::MotorFeedbackPayload latest_motor_feedback_{};
+  ipc::ImuTelemetryPayload imu_telemetry_{};
+  ipc::MotorTelemetryPayload motor_telemetry_{};
   bool have_motor_feedback_ = false;
-  double last_raw_acc_pitch_deg_ = 0.0;
-  double last_fused_pitch_deg_ = 0.0;
-  double last_gyro_pitch_rate_dps_ = 0.0;
-  double last_filtered_pitch_rate_dps_ = 0.0;
   std::function<void(const Telemetry&)> simulation_telemetry_sink_;
 };
 
 template <>
 inline void ControlService::on_message<MsgId::JoystickCommand>(
     const ipc::JoystickCommandPayload& p) {
-  core_.setJoystick(JoyCmd{p.forward, p.turn});
+  core_.setJoystick(p);
 }
 
 template <>
@@ -127,26 +122,13 @@ inline void ControlService::on_message<MsgId::PidConfigOverride>(
 
 template <>
 inline void ControlService::on_message<MsgId::ImuData>(const ipc::ImuSamplePayload& p) {
-  const double ax = p.acc[0];
-  const double az = p.acc[2];
-  last_raw_acc_pitch_deg_ = std::atan2(-ax, -az) * (180.0 / M_PI);
-  last_gyro_pitch_rate_dps_ = p.gyr[1] * (180.0 / M_PI);
+  imu_telemetry_ = make_imu_telemetry(p);
   if (!p.estimate_valid) {
-    last_fused_pitch_deg_ = 0.0;
-    last_filtered_pitch_rate_dps_ = 0.0;
     core_.clearImu();
     return;
   }
 
-  ImuSample s{};
-  s.angle_rad = p.pitch_rad;
-  s.gyro_rad_s = p.pitch_rate_rad_s;
-  s.pitch_accel_rad_s2 = p.pitch_accel_rad_s2;
-  s.yaw_rate_z = p.gyr[2];
-  s.t = std::chrono::steady_clock::time_point(std::chrono::microseconds(p.timestamp_us));
-  last_fused_pitch_deg_ = p.pitch_rad * (180.0 / M_PI);
-  last_filtered_pitch_rate_dps_ = p.pitch_rate_rad_s * (180.0 / M_PI);
-  core_.pushImu(s);
+  core_.pushImu(to_imu_sample(p));
 }
 
 template <>
@@ -159,8 +141,8 @@ inline void ControlService::on_message<MsgId::PhysicsTick>(const PhysicsTickPayl
 
 template <>
 inline void ControlService::on_message<MsgId::MotorFeedback>(const ipc::MotorFeedbackPayload& p) {
-  latest_motor_feedback_ = p;
-  core_.setMotorFeedback(p.left_actual_steps, p.right_actual_steps, p.actuator_fault != 0);
+  apply_motor_feedback(motor_telemetry_, p);
+  core_.setMotorFeedback(p.left_actual_steps, p.right_actual_steps, p.actuator_fault);
   have_motor_feedback_ = true;
 }
 

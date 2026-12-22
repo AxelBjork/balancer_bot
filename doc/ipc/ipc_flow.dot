@@ -43,7 +43,7 @@ digraph IPC {
     ];
     InputService [
       fillcolor="#0369A1",
-      label=<<B><FONT POINT-SIZE="30">InputService</FONT></B><BR/><FONT POINT-SIZE="24">Arbitrates hardware and external<BR/>joystick input, then publishes<BR/>resolved normalized `JoystickCommand`<BR/>messages to the bus.</FONT>>
+      label=<<B><FONT POINT-SIZE="30">InputService</FONT></B><BR/><FONT POINT-SIZE="24">Arbitrates external joystick input and<BR/>publishes resolved normalized<BR/>`JoystickCommand` messages to the bus.</FONT>>
     ];
     UdpBridge [
       fillcolor="#0F766E",

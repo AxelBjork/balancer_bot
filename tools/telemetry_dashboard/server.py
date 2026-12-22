@@ -5,13 +5,17 @@ from __future__ import annotations
 import argparse
 import csv
 import dataclasses
+import errno
 import json
 import logging
 import logging.handlers
 import math
+import os
 import queue
 import re
+import select
 import socket
+import statistics
 import struct
 import subprocess
 import sys
@@ -39,6 +43,7 @@ from generated_balancer import (  # noqa: E402
     PidConfigStatusPayload,
     SystemTelemetryPayload,
 )
+from tools.telemetry_projection import flat_telemetry_projection  # noqa: E402
 
 SYSTEM_TELEMETRY_ID = 3003
 SYSTEM_TELEMETRY_SIZE = SystemTelemetryPayload.WIRE_SIZE
@@ -125,7 +130,8 @@ LOG_RETAIN_COUNT = 10
 EVENT_LOG_ROTATE_BYTES = 4 * 1024 * 1024
 TELEMETRY_GAP_S = 0.1
 DEFAULT_PI_TARGET = "rpi4"
-TELEMETRY_FIELDS = [field.name for field in dataclasses.fields(SystemTelemetryPayload)]
+TELEMETRY_PROJECTION = flat_telemetry_projection(SystemTelemetryPayload)
+TELEMETRY_FIELDS = TELEMETRY_PROJECTION.names
 DIAGNOSTIC_LOGGER = logging.getLogger("balancer.telemetry_dashboard")
 DIAGNOSTIC_LOGGER.addHandler(logging.NullHandler())
 
@@ -269,7 +275,7 @@ def _validate_pid_values(values: dict[str, Any], *, require_complete: bool = Tru
     if "drive_max_velocity_mps" in normalized and "turn_max_sps" in normalized and "balance_max_sps" in normalized:
         user_speed_sps = normalized["drive_max_velocity_mps"] / METERS_PER_STEP
         available_sps = normalized["balance_max_sps"] - normalized["turn_max_sps"]
-        if user_speed_sps > 0.25 * available_sps:
+        if user_speed_sps > 0.85 * available_sps:
             raise ValueError("PID drive_max_velocity_mps exceeds the reserved actuator headroom.")
     return normalized
 
@@ -323,7 +329,14 @@ def _pid_status_message(accepted: bool, result_code: int) -> str:
 
 
 def telemetry_view(sample: SystemTelemetryPayload, sequence: int, received_at: float) -> dict[str, Any]:
-    """Return the stable, browser-facing subset of the reflected wire payload."""
+    """Return the browser-facing view derived from the reflected wire payload."""
+    imu = sample.imu
+    motors = sample.motors
+    attitude = sample.attitude
+    observer = sample.observer
+    balance = sample.balance
+    motion = sample.motion
+    pid = sample.active_pid
     return {
         "sequence": sequence,
         "received_at": received_at,
@@ -333,94 +346,79 @@ def telemetry_view(sample: SystemTelemetryPayload, sequence: int, received_at: f
         "sender_monotonic_ns": int(sample.sender_monotonic_ns),
         "t_sec": sample.t_sec,
         "attitude": {
-            "pitch_deg": sample.pitch_deg,
-            "fused_pitch_deg": sample.fused_pitch_deg,
-            "raw_acc_pitch_deg": sample.raw_acc_pitch_deg,
-            "pitch_setpoint_deg": sample.pitch_sp_deg,
+            "pitch_deg": attitude.pitch_deg,
+            "fused_pitch_deg": imu.fused_pitch_deg,
+            "raw_acc_pitch_deg": imu.raw_acc_pitch_deg,
+            "pitch_setpoint_deg": attitude.final_pitch_target_deg,
         },
         "rate": {
-            "pitch_rate_dps": sample.pitch_rate_dps,
-            "filtered_pitch_rate_dps": sample.filtered_pitch_rate_dps,
-            "gyro_pitch_rate_dps": sample.gyro_pitch_rate_dps,
+            "pitch_rate_dps": attitude.pitch_rate_dps,
+            "filtered_pitch_rate_dps": imu.filtered_pitch_rate_dps,
+            "gyro_pitch_rate_dps": imu.gyro_pitch_rate_dps,
         },
         "motion": {
-            "raw_completed_velocity_sps": sample.raw_completed_velocity_sps,
-            "corrected_axle_velocity_sps": sample.corrected_axle_velocity_sps,
-            "velocity_control_sps": sample.velocity_control_sps,
-            "left_target_sps": sample.left_target_sps,
-            "right_target_sps": sample.right_target_sps,
-            "left_slewed_sps": sample.left_slewed_sps,
-            "right_slewed_sps": sample.right_slewed_sps,
-            "left_actual_steps": sample.left_actual_steps,
-            "right_actual_steps": sample.right_actual_steps,
-            "user_velocity_mps": sample.user_velocity_mps,
-            "reference_velocity_mps": sample.reference_velocity_mps,
-            "reference_acceleration_mps2": sample.reference_acceleration_mps2,
-            "reference_jerk_mps3": sample.reference_jerk_mps3,
-            "velocity_feedback_estimate_mps": sample.velocity_feedback_estimate_mps,
-            "velocity_error_mps": sample.velocity_error_mps,
-            "velocity_feedback_valid": bool(sample.velocity_feedback_valid),
-            "velocity_feedback_active": bool(sample.velocity_feedback_active),
+            "raw_completed_velocity_sps": observer.raw_completed_velocity_sps,
+            "corrected_axle_velocity_sps": observer.corrected_axle_velocity_sps,
+            "velocity_control_sps": observer.velocity_control_sps,
+            "left_target_sps": motors.left_target_sps,
+            "right_target_sps": motors.right_target_sps,
+            "left_slewed_sps": motors.left_slewed_sps,
+            "right_slewed_sps": motors.right_slewed_sps,
+            "left_actual_steps": motors.left_actual_steps,
+            "right_actual_steps": motors.right_actual_steps,
+            "user_velocity_mps": motion.user_velocity_mps,
+            "reference_velocity_mps": motion.reference_velocity_mps,
+            "reference_acceleration_mps2": motion.reference_acceleration_mps2,
+            "reference_jerk_mps3": motion.reference_jerk_mps3,
+            "velocity_feedback_estimate_mps": motion.velocity_feedback_estimate_mps,
+            "velocity_error_mps": motion.velocity_error_mps,
+            "velocity_feedback_valid": bool(motion.velocity_feedback_valid),
         },
         "controller": {
             "command_sps": sample.u_sps,
-            "reference_acceleration_mps2": sample.reference_acceleration_mps2,
-            "velocity_feedback_acceleration_mps2": sample.velocity_feedback_acceleration_mps2,
-            "velocity_p_acceleration_mps2": sample.velocity_p_acceleration_mps2,
-            "velocity_i_acceleration_mps2": sample.velocity_i_acceleration_mps2,
-            "velocity_integral_state_mps_s": sample.velocity_integral_state_mps_s,
-            "acceleration_raw_mps2": sample.acceleration_raw_mps2,
-            "acceleration_cmd_mps2": sample.acceleration_cmd_mps2,
-            "drive_pitch_target_deg": sample.drive_pitch_target_deg,
-            "final_pitch_target_deg": sample.final_pitch_target_deg,
-            "pitch_error_deg": sample.pitch_error_deg,
-            "pitch_feedback_sps": sample.pitch_feedback_sps,
-            "pitch_rate_feedback_sps": sample.pitch_rate_feedback_sps,
-            "pitch_accel_feedback_sps": sample.pitch_accel_feedback_sps,
-            "balance_unclamped_sps": sample.balance_unclamped_sps,
-            "outer_acceleration_limited": bool(sample.outer_acceleration_limited),
-            "outer_pitch_target_limited": bool(sample.outer_pitch_target_limited),
-            "planner_acceleration_limited": bool(sample.planner_acceleration_limited),
-            "planner_jerk_limited": bool(sample.planner_jerk_limited),
-            "velocity_integral_limited": bool(sample.velocity_integral_limited),
-            "velocity_anti_windup_active": bool(sample.velocity_anti_windup_active),
-            "pitch_target_unclamped_deg": sample.pitch_target_unclamped_deg,
-            "pitch_target_limit_reason": sample.pitch_target_limit_reason,
-            "com_trim_deg": sample.com_trim_deg,
-            "fixed_com_trim_deg": sample.fixed_com_trim_deg,
-            "trim_learning_enabled": bool(sample.trim_learning_enabled),
-            "trim_learning_block_reason": sample.trim_learning_block_reason,
-            "trim_trusted": bool(sample.trim_trusted),
-            "trim_learning_allowed": bool(sample.trim_learning_allowed),
-            "trim_quiet_rate_rms_dps": sample.trim_quiet_rate_rms_dps,
-            "active_pitch_gain_sps_per_rad": sample.active_pitch_gain_sps_per_rad,
-            "active_pitch_rate_gain_sps_per_rad_s": sample.active_pitch_rate_gain_sps_per_rad_s,
-            "active_pitch_accel_gain_sps_per_rad_s2": sample.active_pitch_accel_gain_sps_per_rad_s2,
-            "active_drive_max_velocity_mps": sample.active_drive_max_velocity_mps,
-            "active_drive_max_acceleration_mps2": sample.active_drive_max_acceleration_mps2,
-            "active_drive_max_deceleration_mps2": sample.active_drive_max_deceleration_mps2,
-            "active_planner_max_acceleration_mps2": sample.active_planner_max_acceleration_mps2,
-            "active_planner_max_deceleration_mps2": sample.active_planner_max_deceleration_mps2,
-            "active_planner_max_jerk_mps3": sample.active_planner_max_jerk_mps3,
-            "active_velocity_gain_per_s": sample.active_velocity_gain_per_s,
-            "active_velocity_i_gain_per_s2": sample.active_velocity_i_gain_per_s2,
-            "active_velocity_i_leak_time_s": sample.active_velocity_i_leak_time_s,
-            "active_velocity_i_acceleration_limit_mps2":
-                sample.active_velocity_i_acceleration_limit_mps2,
-            "active_velocity_feedback_cutoff_hz": sample.active_velocity_feedback_cutoff_hz,
-            "active_outer_pitch_limit_deg": sample.active_outer_pitch_limit_deg,
-            "active_fixed_com_trim_deg": sample.active_fixed_com_trim_deg,
-            "adaptive_com_trim_enabled": bool(sample.adaptive_com_trim_enabled),
-            "legacy_outer_fields_valid": bool(sample.legacy_outer_fields_valid),
-            "active_accel_lpf_hz": sample.active_accel_lpf_hz,
-            "active_gyro_derivative_lpf_hz": sample.active_gyro_derivative_lpf_hz,
+            "reference_acceleration_mps2": motion.reference_acceleration_mps2,
+            "velocity_feedback_acceleration_mps2": motion.velocity_feedback_acceleration_mps2,
+            "velocity_p_acceleration_mps2": motion.velocity_p_acceleration_mps2,
+            "velocity_i_acceleration_mps2": motion.velocity_i_acceleration_mps2,
+            "velocity_integral_state_mps_s": motion.velocity_integral_state_mps_s,
+            "acceleration_raw_mps2": motion.acceleration_raw_mps2,
+            "acceleration_cmd_mps2": motion.acceleration_cmd_mps2,
+            "drive_pitch_target_deg": attitude.drive_pitch_target_deg,
+            "final_pitch_target_deg": attitude.final_pitch_target_deg,
+            "pitch_error_deg": attitude.pitch_error_deg,
+            "pitch_feedback_sps": balance.pitch_feedback_sps,
+            "pitch_rate_feedback_sps": balance.pitch_rate_feedback_sps,
+            "pitch_accel_feedback_sps": balance.pitch_accel_feedback_sps,
+            "balance_unclamped_sps": balance.balance_unclamped_sps,
+            "outer_acceleration_limited": bool(motion.outer_acceleration_limited),
+            "outer_pitch_target_limited": bool(motion.outer_pitch_target_limited),
+            "planner_acceleration_limited": bool(motion.planner_acceleration_limited),
+            "planner_jerk_limited": bool(motion.planner_jerk_limited),
+            "velocity_integral_limited": bool(motion.velocity_integral_limited),
+            "velocity_anti_windup_active": bool(motion.velocity_anti_windup_active),
+            "pitch_target_unclamped_deg": attitude.pitch_target_unclamped_deg,
+            "pitch_target_limit_reason": attitude.pitch_target_limit_reason,
+            "fixed_com_trim_deg": pid.fixed_com_trim_deg,
+            "active_pitch_gain_sps_per_rad": pid.pitch_gain,
+            "active_pitch_rate_gain_sps_per_rad_s": pid.pitch_rate_gain,
+            "active_pitch_accel_gain_sps_per_rad_s2": pid.pitch_accel_gain,
+            "active_drive_max_velocity_mps": pid.drive_max_velocity_mps,
+            "active_planner_max_acceleration_mps2": pid.planner_max_acceleration_mps2,
+            "active_planner_max_deceleration_mps2": pid.planner_max_deceleration_mps2,
+            "active_planner_max_jerk_mps3": pid.planner_max_jerk_mps3,
+            "active_velocity_gain_per_s": pid.velocity_gain_per_s,
+            "active_velocity_i_gain_per_s2": pid.velocity_i_gain_per_s2,
+            "active_velocity_i_leak_time_s": pid.velocity_i_leak_time_s,
+            "active_velocity_i_acceleration_limit_mps2": pid.velocity_i_acceleration_limit_mps2,
+            "active_velocity_feedback_cutoff_hz": pid.velocity_feedback_cutoff_hz,
+            "active_outer_pitch_limit_deg": pid.outer_pitch_limit_deg,
             "active_config_generation": sample.active_config_generation,
         },
-        "timing": {"imu_age_ms": sample.age_ms, "feedback_age_ms": sample.motor_feedback_age_ms},
+        "timing": {"imu_age_ms": sample.age_ms, "feedback_age_ms": motors.motor_feedback_age_ms},
         "flags": {
             "controller": sample.controller_fault_flags,
             "saturation": sample.controller_saturation_flags,
-            "actuator_saturation": sample.actuator_saturation_flags,
+            "actuator_saturation": motors.actuator_saturation_flags,
             "actuator": int(sample.actuator_fault),
         },
     }
@@ -519,7 +517,7 @@ class CsvLogger:
                     continue
                 started = time.monotonic()
                 wall_time, monotonic_s, sample = item
-                row = [wall_time, monotonic_s, *(getattr(sample, name) for name in TELEMETRY_FIELDS)]
+                row = [wall_time, monotonic_s, *TELEMETRY_PROJECTION.extract(sample)]
                 self._write_row(row)
                 write_s = time.monotonic() - started
                 self.write_duration_max_s = max(self.write_duration_max_s, write_s)
@@ -599,6 +597,7 @@ class TelemetryState:
         self.accept_duration_total_s = 0.0
         self.accept_duration_max_s = 0.0
         self.last_accept_stall_log = 0.0
+        self._sender_period_samples: deque[float] = deque(maxlen=25)
 
     def accept(self, datagram: bytes, received_at: float | None = None) -> bool:
         started = time.monotonic()
@@ -693,6 +692,7 @@ class TelemetryState:
                     "next_sequence": self.sequence + 1,
                 }
                 sender_time_gap = packet_seq_delta = loop_seq_delta = None
+                self._sender_period_samples.clear()
             elif packet_seq_delta is not None:
                 packet_gap_count = max(0, packet_seq_delta - 1)
                 loop_gap_count = max(0, (loop_seq_delta or 0) - 1)
@@ -700,11 +700,29 @@ class TelemetryState:
                 self.loop_sequence_gap_count += loop_gap_count
 
             receiver_gap = receive_gap is not None and receive_gap > TELEMETRY_GAP_S
-            sender_gap = (
-                (sender_time_gap is not None and sender_time_gap > TELEMETRY_GAP_S)
-                if metadata_available and previous_metadata_available and not sender_reset
-                else controller_gap is not None and controller_gap > TELEMETRY_GAP_S
-            )
+            if metadata_available and previous_metadata_available and not sender_reset:
+                expected_seq_delta = max(packet_seq_delta or 0, loop_seq_delta or 0)
+                if expected_seq_delta > 1:
+                    if sender_time_gap is None or not self._sender_period_samples:
+                        sender_gap = False
+                    else:
+                        expected_sender_gap_s = (
+                            expected_seq_delta * statistics.median(self._sender_period_samples)
+                        )
+                        sender_gap = (sender_time_gap - expected_sender_gap_s) > max(
+                            TELEMETRY_GAP_S, 0.1 * expected_sender_gap_s
+                        )
+                else:
+                    sender_gap = sender_time_gap is not None and sender_time_gap > TELEMETRY_GAP_S
+                if (
+                    packet_seq_delta == 1
+                    and loop_seq_delta == 1
+                    and sender_time_gap is not None
+                    and 0.0 < sender_time_gap < TELEMETRY_GAP_S
+                ):
+                    self._sender_period_samples.append(sender_time_gap)
+            else:
+                sender_gap = controller_gap is not None and controller_gap > TELEMETRY_GAP_S
             sequence_gap = packet_gap_count > 0 or loop_gap_count > 0
             if not sender_reset and (receiver_gap or sender_gap or sequence_gap):
                 if receiver_gap and sender_gap:
@@ -1129,7 +1147,7 @@ def load_playback_csv(path: Path) -> list[tuple[float, dict[str, Any]]]:
                 "pitch_deg": _number(row, "pitch_deg", "plant_pitch_deg"),
                 "fused_pitch_deg": _number(row, "fused_pitch_deg", "pitch_deg"),
                 "raw_acc_pitch_deg": _number(row, "raw_acc_pitch_deg"),
-                "pitch_setpoint_deg": _number(row, "pitch_sp_deg"),
+                "pitch_setpoint_deg": _number(row, "final_pitch_target_deg", "pitch_sp_deg"),
             },
             "rate": {
                 "pitch_rate_dps": _number(row, "pitch_rate_dps", "plant_pitch_rate_dps"),
@@ -1587,6 +1605,241 @@ class JoystickCommandController:
         )
 
 
+XBOX_DEADZONE = 0.05
+XBOX_LEFT_Y_AXIS = 1
+XBOX_RIGHT_X_AXIS = 3
+XBOX_SEND_INTERVAL_S = 0.02
+XBOX_RESCAN_INTERVAL_S = 1.0
+_JS_EVENT_STRUCT = struct.Struct("<IhBB")
+_JS_EVENT_AXIS = 0x02
+_JS_EVENT_INIT = 0x80
+
+
+def parse_js_event(data: bytes) -> tuple[int, int, int]:
+    """Decode one Linux js_event frame into (event_type, number, raw_value)."""
+    _, raw_value, event_type, number = _JS_EVENT_STRUCT.unpack(data)
+    return event_type & ~_JS_EVENT_INIT, number, raw_value
+
+
+def normalize_js_axis(raw_value: int, deadzone: float = XBOX_DEADZONE) -> float:
+    """Normalize an int16 joystick axis to [-1, 1] matching XboxController C++."""
+    normalized = max(-1.0, min(1.0, float(raw_value) / 32768.0))
+    magnitude = abs(normalized)
+    if magnitude < deadzone:
+        return 0.0
+    scaled = (magnitude - deadzone) / (1.0 - deadzone)
+    return -scaled if normalized < 0.0 else scaled
+
+
+def axes_to_xbox_command(
+    axes: dict[int, float],
+    left_y_axis: int = XBOX_LEFT_Y_AXIS,
+    right_x_axis: int = XBOX_RIGHT_X_AXIS,
+) -> tuple[float, float]:
+    """Map arcade-drive Xbox axes to robot-forward and turn commands."""
+    forward = max(-1.0, min(1.0, -axes.get(left_y_axis, 0.0)))
+    turn = max(-1.0, min(1.0, axes.get(right_x_axis, 0.0)))
+    return forward, turn
+
+
+def find_joystick_devices() -> list[Path]:
+    """Return available Linux joystick character devices sorted numerically."""
+    input_dir = Path("/dev/input")
+    if not input_dir.is_dir():
+        return []
+    devices: list[tuple[int, Path]] = []
+    for entry in input_dir.iterdir():
+        match = re.fullmatch(r"js(\d+)", entry.name)
+        if match:
+            devices.append((int(match.group(1)), entry))
+    return [path for _, path in sorted(devices)]
+
+
+class DesktopXboxController:
+    """Read a Linux /dev/input/js* Xbox controller and forward run-gated commands.
+
+    Matches src/services/input/xbox_controller.cpp axis/deadzone/sign conventions
+    using only the Python standard library. Sends neutral once when returning to
+    neutral, disconnecting, or stopping so web /api/joystick remains usable.
+    """
+
+    def __init__(
+        self,
+        state: TelemetryState,
+        command_controller: JoystickCommandController,
+        device_path: Path | None = None,
+        *,
+        left_y_axis: int = XBOX_LEFT_Y_AXIS,
+        right_x_axis: int = XBOX_RIGHT_X_AXIS,
+        deadzone: float = XBOX_DEADZONE,
+        send_interval_s: float = XBOX_SEND_INTERVAL_S,
+        rescan_interval_s: float = XBOX_RESCAN_INTERVAL_S,
+        device_finder: Callable[[], list[Path]] = find_joystick_devices,
+        opener: Callable[[Path], int] | None = None,
+    ) -> None:
+        self.state = state
+        self.command_controller = command_controller
+        self.device_path = device_path
+        self.left_y_axis = left_y_axis
+        self.right_x_axis = right_x_axis
+        self.deadzone = max(0.0, min(0.9, deadzone))
+        self.send_interval_s = send_interval_s
+        self.rescan_interval_s = rescan_interval_s
+        self._device_finder = device_finder
+        self._opener = opener or (lambda path: os.open(path, os.O_RDONLY | os.O_NONBLOCK))
+        self._stopping = threading.Event()
+        self._lock = threading.Lock()
+        self._fd: int | None = None
+        self._connected_path: str | None = None
+        self._axes: dict[int, float] = {}
+        self._active = False
+        self._forward = 0.0
+        self._turn = 0.0
+        self._last_sent_at = 0.0
+        self._next_scan_at = 0.0
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "connected": self._connected_path is not None,
+                "device": self._connected_path,
+                "active": self._active,
+                "forward": self._forward,
+                "turn": self._turn,
+            }
+
+    def close(self) -> None:
+        self._stopping.set()
+        self._disconnect()
+
+    def run(self) -> None:
+        try:
+            while not self._stopping.is_set():
+                self.poll_once()
+                if self._fd is None:
+                    self._stopping.wait(min(self.rescan_interval_s, 0.2))
+                else:
+                    try:
+                        select.select([self._fd], [], [], self.send_interval_s)
+                    except (OSError, ValueError):
+                        self._disconnect()
+        finally:
+            self._disconnect()
+
+    def poll_once(self, now: float | None = None) -> None:
+        timestamp = time.monotonic() if now is None else now
+        if self._fd is None:
+            if timestamp < self._next_scan_at:
+                return
+            self._next_scan_at = timestamp + self.rescan_interval_s
+            self._try_connect()
+            if self._fd is None:
+                return
+
+        if not self._drain_events():
+            self._disconnect()
+            return
+
+        forward, turn = axes_to_xbox_command(self._axes, self.left_y_axis, self.right_x_axis)
+        active = forward != 0.0 or turn != 0.0
+        with self.state.lock:
+            can_drive = self.state.source_mode == "live" and self.state.run_active
+
+        if not active or not can_drive:
+            self._release_if_active()
+            with self._lock:
+                self._forward = 0.0
+                self._turn = 0.0
+            return
+
+        with self._lock:
+            changed = (
+                not self._active
+                or forward != self._forward
+                or turn != self._turn
+            )
+            due = changed or (timestamp - self._last_sent_at) >= self.send_interval_s
+            if not due:
+                return
+        try:
+            self.command_controller.send({"forward": forward, "turn": turn})
+        except (ValueError, RuntimeError):
+            self._release_if_active()
+            return
+        with self._lock:
+            self._active = True
+            self._forward = forward
+            self._turn = turn
+            self._last_sent_at = timestamp
+
+    def _try_connect(self) -> None:
+        candidates = [self.device_path] if self.device_path is not None else self._device_finder()
+        for path in candidates:
+            try:
+                fd = self._opener(path)
+            except OSError:
+                continue
+            with self._lock:
+                self._fd = fd
+                self._connected_path = str(path)
+                self._axes = {}
+                self._active = False
+                self._forward = 0.0
+                self._turn = 0.0
+                self._last_sent_at = 0.0
+            DIAGNOSTIC_LOGGER.info("Desktop Xbox controller connected: %s", path)
+            return
+
+    def _drain_events(self) -> bool:
+        fd = self._fd
+        if fd is None:
+            return False
+        while True:
+            try:
+                data = os.read(fd, _JS_EVENT_STRUCT.size)
+            except BlockingIOError:
+                return True
+            except OSError as exc:
+                if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    return True
+                return False
+            if len(data) == 0:
+                return False
+            if len(data) < _JS_EVENT_STRUCT.size:
+                return True
+            event_type, number, raw_value = parse_js_event(data)
+            if event_type == _JS_EVENT_AXIS:
+                self._axes[number] = normalize_js_axis(raw_value, self.deadzone)
+
+    def _release_if_active(self) -> None:
+        with self._lock:
+            was_active = self._active
+            self._active = False
+            self._forward = 0.0
+            self._turn = 0.0
+        if was_active:
+            try:
+                self.command_controller.release()
+            except (ValueError, RuntimeError):
+                pass
+
+    def _disconnect(self) -> None:
+        self._release_if_active()
+        with self._lock:
+            fd = self._fd
+            path = self._connected_path
+            self._fd = None
+            self._connected_path = None
+            self._axes = {}
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            if path is not None:
+                DIAGNOSTIC_LOGGER.info("Desktop Xbox controller disconnected: %s", path)
+
+
 class PiHeartbeat:
     """Probe SSH reachability without authenticating or blocking UDP reception."""
     def __init__(self, state: TelemetryState, receiver: UdpReceiver) -> None:
@@ -1814,6 +2067,7 @@ def make_handler(
     sources: SourceController | None = None,
     pid_controller: PidSessionController | None = None,
     command_controller: JoystickCommandController | None = None,
+    xbox_controller: DesktopXboxController | None = None,
 ):
     class DashboardHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1892,6 +2146,20 @@ def make_handler(
                     self.send_error(HTTPStatus.NOT_IMPLEMENTED)
                 else:
                     self._json(HTTPStatus.OK, pid_controller.snapshot())
+                return
+            if self.path == "/api/joystick":
+                status = (
+                    xbox_controller.status()
+                    if xbox_controller is not None
+                    else {
+                        "connected": False,
+                        "device": None,
+                        "active": False,
+                        "forward": 0.0,
+                        "turn": 0.0,
+                    }
+                )
+                self._json(HTTPStatus.OK, status)
                 return
             if self.path == "/api/deploy-info":
                 self._json(HTTPStatus.OK, deployer.info() if deployer else {"enabled": False})
@@ -2116,6 +2384,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--playback-loop", action="store_true", help="Loop CSV playback after its final sample")
     parser.add_argument("--deploy-pi", help="Initial Pi target while viewing a CSV")
     parser.add_argument("--listen-lan", action="store_true", help="Listen on all interfaces instead of localhost")
+    parser.add_argument(
+        "--joystick-device",
+        type=Path,
+        default=None,
+        help="Ignored; desktop Xbox /dev/input/js* polling is disabled (use web /api/joystick)",
+    )
+    parser.add_argument(
+        "--no-xbox",
+        action="store_true",
+        help="No-op; desktop Xbox controller polling is always disabled",
+    )
     return parser.parse_args(argv)
 
 
@@ -2154,9 +2433,12 @@ def main(argv: list[str] | None = None) -> int:
     heartbeat_thread.start()
     hub_thread.start()
     host = "0.0.0.0" if args.listen_lan else "127.0.0.1"
+    # Desktop /dev/input/js* auto-polling is disabled because non-gamepad
+    # devices (e.g. a virtual mouse) can enumerate as js0 and emit unintended input.
+    # Keep web POST /api/joystick and neutral/release active.
     server = ThreadingHTTPServer(
         (host, args.port),
-        make_handler(hub, state, deployer, sources, pid_controller, command_controller),
+        make_handler(hub, state, deployer, sources, pid_controller, command_controller, None),
     )
     print(f"Dashboard: http://{host}:{args.port} ({source_description})")
     try:

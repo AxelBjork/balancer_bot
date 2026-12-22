@@ -8,7 +8,7 @@
 #include "fuzz_scenario_format.h"
 #include "fuzz_support.h"
 #include "messages/types.h"
-#include "simulator/simulator_runner.h"
+#include "simulator/evaluation/simulator_runner.h"
 
 namespace {
 

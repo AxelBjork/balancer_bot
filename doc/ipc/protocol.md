@@ -12,7 +12,7 @@ It describes the reflected runtime message bus used by the balancer services, in
 UDP runtime API and the internal-only messages exchanged between services.
 
 - Documented balancer message count: `15`
-- Protocol hash: `85ce2b2c9452f623`
+- Protocol hash: `d297f6d60efb1cc7`
 - UDP ingress/egress gateway: `UdpBridge`
 
 ## System Architecture
@@ -33,7 +33,7 @@ The architecture is divided into three logical areas:
 
 > Consumes raw accelerometer/gyroscope samples and publishes `ImuData` samples that represent the controller's current view of body pitch, angular motion, and sample time.
 >
-> The hardware reader converts synchronized sensor samples into SI-valued robot axes and publishes `ImuRawData`. The reader configures the ISM330 gyroscope at 833 Hz with chip-side LPF1 enabled at 140 Hz and verifies the register readback. This service then applies locked 26.9 Hz / 14 Hz and 33.4 Hz / 32 Hz gyro notches. The accelerometer retains its 15 Hz two-pole low-pass and the gyro derivative retains its 10 Hz filter. Full-circle gravity pitch corrects short-term gyro prediction at 0.5 Hz, with each innovation limited symmetrically to 2.5 degrees so translation and motor vibration cannot abruptly steer attitude. The fixed notches are compiled into the production IMU path rather than exposed as runtime parameters; 70 mm lever-arm correction remains disabled. It never learns gyro bias, mounting, gravity recovery modes, or COM correction, and marks invalid input invalid.
+> The hardware reader converts synchronized sensor samples into SI-valued robot axes and publishes `ImuRawData`. The reader configures the ISM330 gyroscope at 833 Hz with chip-side LPF1 enabled at 140 Hz and verifies the register readback. This service then applies fixed pitch gyro notches at 26.9, 33.4 and 14 Hz. The accelerometer retains its 15 Hz two-pole low-pass and the gyro derivative retains its 10 Hz filter. Full-circle gravity pitch corrects short-term gyro prediction at 0.5 Hz, with each innovation limited symmetrically to 2.5 degrees so translation and motor vibration cannot abruptly steer attitude. The fixed notches are compiled into the production IMU path rather than exposed as runtime parameters; 70 mm lever-arm correction remains disabled. It never learns gyro bias, mounting, gravity recovery modes, or COM correction, and marks invalid input invalid.
 >
 > SIL can disable the hardware reader and inject `ImuRawData` through `UdpBridge` while using the same estimator implementation. `ImuData` remains an internal controller-facing contract.
 
@@ -87,9 +87,9 @@ The architecture is divided into three logical areas:
 
 ### `InputService`
 
-> Arbitrates hardware and external joystick input, then publishes resolved normalized `JoystickCommand` messages to the bus.
+> Arbitrates external joystick input and publishes resolved normalized `JoystickCommand` messages to the bus.
 >
-> This service isolates the platform-dependent gamepad reading (SDL2) from the main application logic. An available Xbox controller has priority; otherwise a validated external command is held until its short watchdog expires or an explicit neutral command is received.
+> Local SDL Xbox polling is disabled; validated external commands are held until their short watchdog expires or an explicit neutral command is received.
 
 - Publishes: `JoystickCommand`
 - Subscribes: `ExternalJoystickCommand`
@@ -184,7 +184,7 @@ documented messages reuse their message section.
 - Numeric ID: `3003`
 - Payload type: `SystemTelemetryPayload`
 - Python type: `SystemTelemetryPayload`
-- Wire size: `392` bytes
+- Wire size: `576` bytes
 - Published by: `ControlService`
 - Consumed by: `UdpBridge`
 
@@ -194,105 +194,154 @@ documented messages reuse their message section.
 | `controller_fault_flags` | `uint32_t` | `int` | 4 | 4 |  |
 | `controller_saturation_flags` | `uint32_t` | `int` | 4 | 8 |  |
 | `imu_timestamp_us` | `uint64_t` | `int` | 8 | 16 |  |
-| `t_sec` | `float` | `float` | 4 | 24 |  |
-| `age_ms` | `float` | `float` | 4 | 28 |  |
-| `pitch_deg` | `float` | `float` | 4 | 32 |  |
-| `pitch_rate_dps` | `float` | `float` | 4 | 36 |  |
-| `raw_acc_pitch_deg` | `float` | `float` | 4 | 40 |  |
-| `fused_pitch_deg` | `float` | `float` | 4 | 44 |  |
-| `gyro_pitch_rate_dps` | `float` | `float` | 4 | 48 |  |
-| `filtered_pitch_rate_dps` | `float` | `float` | 4 | 52 |  |
-| `u_sps` | `float` | `float` | 4 | 56 |  |
-| `turn_sps` | `float` | `float` | 4 | 60 |  |
-| `nominal_acceleration_mps2` | `float` | `float` | 4 | 64 |  |
-| `raw_completed_velocity_sps` | `float` | `float` | 4 | 68 |  |
-| `corrected_axle_velocity_sps` | `float` | `float` | 4 | 72 |  |
-| `velocity_damping_acceleration_mps2` | `float` | `float` | 4 | 76 |  |
-| `com_trim_deg` | `float` | `float` | 4 | 80 |  |
-| `pitch_error_deg` | `float` | `float` | 4 | 84 |  |
-| `pitch_sp_deg` | `float` | `float` | 4 | 88 |  |
-| `left_target_sps` | `float` | `float` | 4 | 92 |  |
-| `right_target_sps` | `float` | `float` | 4 | 96 |  |
-| `left_slewed_sps` | `float` | `float` | 4 | 100 |  |
-| `right_slewed_sps` | `float` | `float` | 4 | 104 |  |
-| `motor_update_dt_ms` | `float` | `float` | 4 | 108 |  |
-| `motor_feedback_age_ms` | `float` | `float` | 4 | 112 |  |
-| `left_actual_steps` | `int32_t` | `int` | 4 | 116 |  |
-| `right_actual_steps` | `int32_t` | `int` | 4 | 120 |  |
-| `actuator_saturation_flags` | `uint32_t` | `int` | 4 | 124 |  |
-| `command_saturated` | `bool` | `bool` | 1 | 128 |  |
-| `actuator_fault` | `bool` | `bool` | 1 | 129 |  |
-| `trim_learning_enabled` | `uint8_t` | `int` | 1 | 130 |  |
-| `trim_learning_block_reason` | `uint8_t` | `int` | 1 | 131 |  |
-| `trim_learning_reserved` | `uint16_t` | `int` | 2 | 132 |  |
-| `pitch_feedback_sps` | `float` | `float` | 4 | 136 |  |
-| `pitch_rate_feedback_sps` | `float` | `float` | 4 | 140 |  |
-| `pitch_accel_feedback_sps` | `float` | `float` | 4 | 144 |  |
-| `velocity_pitch_target_deg` | `float` | `float` | 4 | 148 |  |
-| `balance_unclamped_sps` | `float` | `float` | 4 | 152 |  |
-| `active_pitch_gain_sps_per_rad` | `float` | `float` | 4 | 156 |  |
-| `active_pitch_rate_gain_sps_per_rad_s` | `float` | `float` | 4 | 160 |  |
-| `active_pitch_accel_gain_sps_per_rad_s2` | `float` | `float` | 4 | 164 |  |
-| `active_velocity_pitch_gain_rad_per_sps` | `float` | `float` | 4 | 168 |  |
-| `active_velocity_control_cutoff_hz` | `float` | `float` | 4 | 172 |  |
-| `active_velocity_observer_cutoff_hz` | `float` | `float` | 4 | 176 |  |
-| `active_com_trim_gain_deg_per_sps_s` | `float` | `float` | 4 | 180 |  |
-| `active_com_trim_limit_deg` | `float` | `float` | 4 | 184 |  |
-| `active_accel_lpf_hz` | `float` | `float` | 4 | 188 |  |
-| `active_gyro_derivative_lpf_hz` | `float` | `float` | 4 | 192 |  |
-| `active_config_generation` | `uint64_t` | `int` | 8 | 200 |  |
-| `velocity_pitch_request_unclamped_deg` | `float` | `float` | 4 | 208 |  |
-| `velocity_pitch_request_limited_deg` | `float` | `float` | 4 | 212 |  |
-| `pitch_target_unclamped_deg` | `float` | `float` | 4 | 216 |  |
-| `active_velocity_pitch_limit_deg` | `float` | `float` | 4 | 220 |  |
-| `trim_quiet_rate_rms_dps` | `float` | `float` | 4 | 224 |  |
-| `velocity_authority_limited` | `bool` | `bool` | 1 | 228 |  |
-| `trim_trusted` | `bool` | `bool` | 1 | 229 |  |
-| `trim_learning_allowed` | `bool` | `bool` | 1 | 230 |  |
-| `pitch_target_limit_reason` | `uint8_t` | `int` | 1 | 231 |  |
-| `velocity_control_sps` | `float` | `float` | 4 | 232 |  |
-| `completed_step_acceleration_sps2` | `float` | `float` | 4 | 236 |  |
-| `packet_seq` | `uint64_t` | `int` | 8 | 240 |  |
-| `loop_seq` | `uint64_t` | `int` | 8 | 248 |  |
-| `sender_monotonic_ns` | `uint64_t` | `int` | 8 | 256 |  |
-| `user_velocity_mps` | `float` | `float` | 4 | 264 |  |
-| `reference_velocity_mps` | `float` | `float` | 4 | 268 |  |
-| `reference_acceleration_mps2` | `float` | `float` | 4 | 272 |  |
-| `velocity_feedback_estimate_mps` | `float` | `float` | 4 | 276 |  |
-| `velocity_error_mps` | `float` | `float` | 4 | 280 |  |
-| `velocity_feedback_acceleration_mps2` | `float` | `float` | 4 | 284 |  |
-| `acceleration_raw_mps2` | `float` | `float` | 4 | 288 |  |
-| `acceleration_cmd_mps2` | `float` | `float` | 4 | 292 |  |
-| `drive_pitch_target_deg` | `float` | `float` | 4 | 296 |  |
-| `fixed_com_trim_deg` | `float` | `float` | 4 | 300 |  |
-| `velocity_feedback_valid` | `bool` | `bool` | 1 | 304 |  |
-| `velocity_feedback_active` | `bool` | `bool` | 1 | 305 |  |
-| `outer_acceleration_limited` | `bool` | `bool` | 1 | 306 |  |
-| `outer_pitch_target_limited` | `bool` | `bool` | 1 | 307 |  |
-| `active_drive_max_velocity_mps` | `float` | `float` | 4 | 308 |  |
-| `active_drive_max_acceleration_mps2` | `float` | `float` | 4 | 312 |  |
-| `active_drive_max_deceleration_mps2` | `float` | `float` | 4 | 316 |  |
-| `active_velocity_gain_per_s` | `float` | `float` | 4 | 320 |  |
-| `active_velocity_feedback_cutoff_hz` | `float` | `float` | 4 | 324 |  |
-| `active_outer_pitch_limit_deg` | `float` | `float` | 4 | 328 |  |
-| `active_fixed_com_trim_deg` | `float` | `float` | 4 | 332 |  |
-| `adaptive_com_trim_enabled` | `bool` | `bool` | 1 | 336 |  |
-| `legacy_outer_fields_valid` | `bool` | `bool` | 1 | 337 |  |
-| `reference_jerk_mps3` | `float` | `float` | 4 | 340 |  |
-| `velocity_p_acceleration_mps2` | `float` | `float` | 4 | 344 |  |
-| `velocity_i_acceleration_mps2` | `float` | `float` | 4 | 348 |  |
-| `velocity_integral_state_mps_s` | `float` | `float` | 4 | 352 |  |
-| `final_pitch_target_deg` | `float` | `float` | 4 | 356 |  |
-| `active_planner_max_acceleration_mps2` | `float` | `float` | 4 | 360 |  |
-| `active_planner_max_deceleration_mps2` | `float` | `float` | 4 | 364 |  |
-| `active_planner_max_jerk_mps3` | `float` | `float` | 4 | 368 |  |
-| `active_velocity_i_gain_per_s2` | `float` | `float` | 4 | 372 |  |
-| `active_velocity_i_leak_time_s` | `float` | `float` | 4 | 376 |  |
-| `active_velocity_i_acceleration_limit_mps2` | `float` | `float` | 4 | 380 |  |
-| `planner_acceleration_limited` | `bool` | `bool` | 1 | 384 |  |
-| `planner_jerk_limited` | `bool` | `bool` | 1 | 385 |  |
-| `velocity_integral_limited` | `bool` | `bool` | 1 | 386 |  |
-| `velocity_anti_windup_active` | `bool` | `bool` | 1 | 387 |  |
+| `packet_seq` | `uint64_t` | `int` | 8 | 24 |  |
+| `loop_seq` | `uint64_t` | `int` | 8 | 32 |  |
+| `sender_monotonic_ns` | `uint64_t` | `int` | 8 | 40 |  |
+| `active_config_generation` | `uint64_t` | `int` | 8 | 48 |  |
+| `t_sec` | `double` | `float` | 8 | 56 |  |
+| `age_ms` | `double` | `float` | 8 | 64 |  |
+| `u_sps` | `double` | `float` | 8 | 72 |  |
+| `turn_sps` | `double` | `float` | 8 | 80 |  |
+| `command_saturated` | `bool` | `bool` | 1 | 88 |  |
+| `actuator_fault` | `bool` | `bool` | 1 | 89 |  |
+| `imu` | `ImuTelemetryPayload` | `ImuTelemetryPayload` | 32 | 96 |  |
+| `motors` | `MotorTelemetryPayload` | `MotorTelemetryPayload` | 72 | 128 |  |
+| `attitude` | `AttitudeTelemetryPayload` | `AttitudeTelemetryPayload` | 56 | 200 |  |
+| `observer` | `ObserverTelemetryPayload` | `ObserverTelemetryPayload` | 32 | 256 |  |
+| `balance` | `BalanceTelemetryPayload` | `BalanceTelemetryPayload` | 32 | 288 |  |
+| `motion` | `MotionTelemetryPayload` | `MotionTelemetryPayload` | 104 | 320 |  |
+| `active_pid` | `ConfigPidValuesPayload` | `ConfigPidValuesPayload` | 152 | 424 |  |
+
+#### Sub-struct: `ImuTelemetryPayload`
+
+- C++ type: `ImuTelemetryPayload`
+- Python type: `ImuTelemetryPayload`
+- Wire size: `32` bytes
+
+| Field | C++ Type | Python Type | Bytes | Offset | Description |
+|---|---|---|---:|---:|---|
+| `raw_acc_pitch_deg` | `double` | `float` | 8 | 0 |  |
+| `fused_pitch_deg` | `double` | `float` | 8 | 8 |  |
+| `gyro_pitch_rate_dps` | `double` | `float` | 8 | 16 |  |
+| `filtered_pitch_rate_dps` | `double` | `float` | 8 | 24 |  |
+
+#### Sub-struct: `MotorTelemetryPayload`
+
+- C++ type: `MotorTelemetryPayload`
+- Python type: `MotorTelemetryPayload`
+- Wire size: `72` bytes
+
+| Field | C++ Type | Python Type | Bytes | Offset | Description |
+|---|---|---|---:|---:|---|
+| `left_target_sps` | `double` | `float` | 8 | 0 |  |
+| `right_target_sps` | `double` | `float` | 8 | 8 |  |
+| `left_slewed_sps` | `double` | `float` | 8 | 16 |  |
+| `right_slewed_sps` | `double` | `float` | 8 | 24 |  |
+| `motor_update_dt_ms` | `double` | `float` | 8 | 32 |  |
+| `motor_feedback_age_ms` | `double` | `float` | 8 | 40 |  |
+| `left_actual_steps` | `int64_t` | `int` | 8 | 48 |  |
+| `right_actual_steps` | `int64_t` | `int` | 8 | 56 |  |
+| `actuator_saturation_flags` | `uint32_t` | `int` | 4 | 64 |  |
+
+#### Sub-struct: `AttitudeTelemetryPayload`
+
+- C++ type: `AttitudeTelemetryPayload`
+- Python type: `AttitudeTelemetryPayload`
+- Wire size: `56` bytes
+
+| Field | C++ Type | Python Type | Bytes | Offset | Description |
+|---|---|---|---:|---:|---|
+| `pitch_deg` | `double` | `float` | 8 | 0 |  |
+| `pitch_rate_dps` | `double` | `float` | 8 | 8 |  |
+| `drive_pitch_target_deg` | `double` | `float` | 8 | 16 |  |
+| `final_pitch_target_deg` | `double` | `float` | 8 | 24 |  |
+| `pitch_target_unclamped_deg` | `double` | `float` | 8 | 32 |  |
+| `pitch_error_deg` | `double` | `float` | 8 | 40 |  |
+| `pitch_target_limit_reason` | `uint8_t` | `int` | 1 | 48 |  |
+
+#### Sub-struct: `ObserverTelemetryPayload`
+
+- C++ type: `ObserverTelemetryPayload`
+- Python type: `ObserverTelemetryPayload`
+- Wire size: `32` bytes
+
+| Field | C++ Type | Python Type | Bytes | Offset | Description |
+|---|---|---|---:|---:|---|
+| `raw_completed_velocity_sps` | `double` | `float` | 8 | 0 |  |
+| `corrected_axle_velocity_sps` | `double` | `float` | 8 | 8 |  |
+| `velocity_control_sps` | `double` | `float` | 8 | 16 |  |
+| `completed_step_acceleration_sps2` | `double` | `float` | 8 | 24 |  |
+
+#### Sub-struct: `BalanceTelemetryPayload`
+
+- C++ type: `BalanceTelemetryPayload`
+- Python type: `BalanceTelemetryPayload`
+- Wire size: `32` bytes
+
+| Field | C++ Type | Python Type | Bytes | Offset | Description |
+|---|---|---|---:|---:|---|
+| `pitch_feedback_sps` | `double` | `float` | 8 | 0 |  |
+| `pitch_rate_feedback_sps` | `double` | `float` | 8 | 8 |  |
+| `pitch_accel_feedback_sps` | `double` | `float` | 8 | 16 |  |
+| `balance_unclamped_sps` | `double` | `float` | 8 | 24 |  |
+
+#### Sub-struct: `MotionTelemetryPayload`
+
+- C++ type: `MotionTelemetryPayload`
+- Python type: `MotionTelemetryPayload`
+- Wire size: `104` bytes
+
+| Field | C++ Type | Python Type | Bytes | Offset | Description |
+|---|---|---|---:|---:|---|
+| `user_velocity_mps` | `double` | `float` | 8 | 0 |  |
+| `reference_velocity_mps` | `double` | `float` | 8 | 8 |  |
+| `reference_acceleration_mps2` | `double` | `float` | 8 | 16 |  |
+| `reference_jerk_mps3` | `double` | `float` | 8 | 24 |  |
+| `velocity_feedback_estimate_mps` | `double` | `float` | 8 | 32 |  |
+| `velocity_error_mps` | `double` | `float` | 8 | 40 |  |
+| `velocity_p_acceleration_mps2` | `double` | `float` | 8 | 48 |  |
+| `velocity_i_acceleration_mps2` | `double` | `float` | 8 | 56 |  |
+| `velocity_integral_state_mps_s` | `double` | `float` | 8 | 64 |  |
+| `velocity_feedback_acceleration_mps2` | `double` | `float` | 8 | 72 |  |
+| `acceleration_raw_mps2` | `double` | `float` | 8 | 80 |  |
+| `acceleration_cmd_mps2` | `double` | `float` | 8 | 88 |  |
+| `velocity_feedback_valid` | `bool` | `bool` | 1 | 96 |  |
+| `planner_acceleration_limited` | `bool` | `bool` | 1 | 97 |  |
+| `planner_jerk_limited` | `bool` | `bool` | 1 | 98 |  |
+| `velocity_integral_limited` | `bool` | `bool` | 1 | 99 |  |
+| `velocity_anti_windup_active` | `bool` | `bool` | 1 | 100 |  |
+| `outer_acceleration_limited` | `bool` | `bool` | 1 | 101 |  |
+| `outer_pitch_target_limited` | `bool` | `bool` | 1 | 102 |  |
+
+#### Sub-struct: `ConfigPidValuesPayload`
+
+> The shared numeric controller configuration block carried by override and status messages.
+
+- C++ type: `ConfigPidValuesPayload`
+- Python type: `ConfigPidValuesPayload`
+- Wire size: `152` bytes
+
+| Field | C++ Type | Python Type | Bytes | Offset | Description |
+|---|---|---|---:|---:|---|
+| `drive_max_velocity_mps` | `double` | `float` | 8 | 0 |  |
+| `velocity_gain_per_s` | `double` | `float` | 8 | 8 |  |
+| `velocity_feedback_cutoff_hz` | `double` | `float` | 8 | 16 |  |
+| `outer_pitch_limit_deg` | `double` | `float` | 8 | 24 |  |
+| `fixed_com_trim_deg` | `double` | `float` | 8 | 32 |  |
+| `adaptive_com_trim_enabled` | `double` | `float` | 8 | 40 |  |
+| `adaptive_com_trim_gain_deg_per_mps_s` | `double` | `float` | 8 | 48 |  |
+| `adaptive_com_trim_limit_deg` | `double` | `float` | 8 | 56 |  |
+| `turn_max_sps` | `double` | `float` | 8 | 64 |  |
+| `balance_max_sps` | `double` | `float` | 8 | 72 |  |
+| `pitch_gain` | `double` | `float` | 8 | 80 |  |
+| `pitch_rate_gain` | `double` | `float` | 8 | 88 |  |
+| `pitch_accel_gain` | `double` | `float` | 8 | 96 |  |
+| `planner_max_acceleration_mps2` | `double` | `float` | 8 | 104 |  |
+| `planner_max_deceleration_mps2` | `double` | `float` | 8 | 112 |  |
+| `planner_max_jerk_mps3` | `double` | `float` | 8 | 120 |  |
+| `velocity_i_gain_per_s2` | `double` | `float` | 8 | 128 |  |
+| `velocity_i_leak_time_s` | `double` | `float` | 8 | 136 |  |
+| `velocity_i_acceleration_limit_mps2` | `double` | `float` | 8 | 144 |  |
 
 ### `MsgId::MotorFeedback`
 
@@ -313,7 +362,7 @@ documented messages reuse their message section.
 | `left_actual_steps` | `int64_t` | `int` | 8 | 40 |  |
 | `right_actual_steps` | `int64_t` | `int` | 8 | 48 |  |
 | `actuator_saturation_flags` | `uint32_t` | `int` | 4 | 56 |  |
-| `actuator_fault` | `uint8_t` | `int` | 1 | 60 |  |
+| `actuator_fault` | `bool` | `bool` | 1 | 60 |  |
 
 ### `MsgId::SimStartRun`
 
@@ -503,68 +552,145 @@ documented messages reuse their message section.
 - Numeric ID: `3010`
 - Payload type: `SimulatorTelemetryPayload`
 - Python type: `SimulatorTelemetryPayload`
-- Wire size: `592` bytes
+- Wire size: `960` bytes
 - Published by: _None_
 - Consumed by: `UdpBridge`
 
 | Field | C++ Type | Python Type | Bytes | Offset | Description |
 |---|---|---|---:|---:|---|
-| `system` | `SystemTelemetryPayload` | `SystemTelemetryPayload` | 392 | 0 |  |
-| `seed` | `uint32_t` | `int` | 4 | 392 |  |
-| `plant_pitch_deg` | `float` | `float` | 4 | 396 |  |
-| `plant_pitch_rate_dps` | `float` | `float` | 4 | 400 |  |
-| `plant_position_m` | `float` | `float` | 4 | 404 |  |
-| `plant_velocity_mps` | `float` | `float` | 4 | 408 |  |
-| `target_wheel_velocity` | `float` | `float` | 4 | 412 |  |
-| `actual_wheel_velocity` | `float` | `float` | 4 | 416 |  |
-| `plant_velocity_error` | `float` | `float` | 4 | 420 |  |
-| `f_cmd` | `float` | `float` | 4 | 424 |  |
-| `f_app` | `float` | `float` | 4 | 428 |  |
-| `external_force_n` | `float` | `float` | 4 | 432 |  |
-| `external_com_bias_rad` | `float` | `float` | 4 | 436 |  |
-| `x_ddot` | `float` | `float` | 4 | 440 |  |
-| `theta_ddot` | `float` | `float` | 4 | 444 |  |
-| `phase_error_steps` | `float` | `float` | 4 | 448 |  |
-| `missed_steps` | `float` | `float` | 4 | 452 |  |
-| `traction_limit_n` | `float` | `float` | 4 | 456 |  |
-| `motor_force_limit_n` | `float` | `float` | 4 | 460 |  |
-| `total_mass_scale` | `float` | `float` | 4 | 464 |  |
-| `pitch_inertia_scale` | `float` | `float` | 4 | 468 |  |
-| `motor_max_force_n` | `float` | `float` | 4 | 472 |  |
-| `motor_no_load_speed_mps` | `float` | `float` | 4 | 476 |  |
-| `motor_velocity_damping` | `float` | `float` | 4 | 480 |  |
-| `motor_tau_s` | `float` | `float` | 4 | 484 |  |
-| `traction_coefficient` | `float` | `float` | 4 | 488 |  |
-| `pitch_damping` | `float` | `float` | 4 | 492 |  |
-| `cart_damping` | `float` | `float` | 4 | 496 |  |
-| `phase_error_limit_steps` | `float` | `float` | 4 | 500 |  |
-| `tire_stiffness_n_per_m` | `float` | `float` | 4 | 504 |  |
-| `tire_damping_n_s_per_m` | `float` | `float` | 4 | 508 |  |
-| `wheel_equivalent_mass_kg` | `float` | `float` | 4 | 512 |  |
-| `force_saturated` | `bool` | `bool` | 1 | 516 |  |
-| `emitted_step_velocity_sps` | `float` | `float` | 4 | 520 |  |
-| `synthetic_estimator_velocity_sps` | `float` | `float` | 4 | 524 |  |
-| `controller_feedback_velocity_sps` | `float` | `float` | 4 | 528 |  |
-| `brace_enabled` | `bool` | `bool` | 1 | 532 |  |
-| `brace_contact_active` | `bool` | `bool` | 1 | 533 |  |
-| `brace_reserved` | `uint16_t` | `int` | 2 | 534 |  |
-| `brace_pitch_deg` | `float` | `float` | 4 | 536 |  |
-| `brace_penetration_deg` | `float` | `float` | 4 | 540 |  |
-| `brace_torque_nm` | `float` | `float` | 4 | 544 |  |
-| `recovery_command_active` | `bool` | `bool` | 1 | 548 |  |
-| `fallover_inhibited` | `bool` | `bool` | 1 | 549 |  |
-| `recovery_reserved` | `uint16_t` | `int` | 2 | 550 |  |
-| `first_mass_moment_scale` | `float` | `float` | 4 | 552 |  |
-| `stepper_current_limit_a` | `float` | `float` | 4 | 556 |  |
-| `stepper_bus_voltage_v` | `float` | `float` | 4 | 560 |  |
-| `stepper_traction_utilization` | `float` | `float` | 4 | 564 |  |
-| `stepper_accumulated_slip_distance_m` | `float` | `float` | 4 | 568 |  |
-| `stepper_summed_torque_nm` | `float` | `float` | 4 | 572 |  |
-| `stepper_accumulated_cycle_slips_left` | `uint32_t` | `int` | 4 | 576 |  |
-| `stepper_accumulated_cycle_slips_right` | `uint32_t` | `int` | 4 | 580 |  |
-| `stepper_voltage_saturated_left` | `bool` | `bool` | 1 | 584 |  |
-| `stepper_voltage_saturated_right` | `bool` | `bool` | 1 | 585 |  |
-| `stepper_recovery_reserved` | `uint16_t` | `int` | 2 | 586 |  |
+| `system` | `SystemTelemetryPayload` | `SystemTelemetryPayload` | 576 | 0 |  |
+| `seed` | `uint32_t` | `int` | 4 | 576 |  |
+| `plant` | `SimPlantTelemetryPayload` | `SimPlantTelemetryPayload` | 64 | 584 |  |
+| `drive` | `SimDriveTelemetryPayload` | `SimDriveTelemetryPayload` | 80 | 648 |  |
+| `mass_scale` | `SimMassScaleTelemetryPayload` | `SimMassScaleTelemetryPayload` | 24 | 728 |  |
+| `physics` | `SimPhysicsTelemetryPayload` | `SimPhysicsTelemetryPayload` | 104 | 752 |  |
+| `velocity` | `SimVelocityProvenancePayload` | `SimVelocityProvenancePayload` | 24 | 856 |  |
+| `brace` | `SimBraceTelemetryPayload` | `SimBraceTelemetryPayload` | 32 | 880 |  |
+| `recovery` | `SimRecoveryTelemetryPayload` | `SimRecoveryTelemetryPayload` | 2 | 912 |  |
+| `stepper` | `SimStepperTelemetryPayload` | `SimStepperTelemetryPayload` | 40 | 920 |  |
+
+#### Sub-struct: `SimPlantTelemetryPayload`
+
+- C++ type: `SimPlantTelemetryPayload`
+- Python type: `SimPlantTelemetryPayload`
+- Wire size: `64` bytes
+
+| Field | C++ Type | Python Type | Bytes | Offset | Description |
+|---|---|---|---:|---:|---|
+| `plant_pitch_deg` | `double` | `float` | 8 | 0 |  |
+| `plant_pitch_rate_dps` | `double` | `float` | 8 | 8 |  |
+| `plant_position_m` | `double` | `float` | 8 | 16 |  |
+| `plant_velocity_mps` | `double` | `float` | 8 | 24 |  |
+| `external_force_n` | `double` | `float` | 8 | 32 |  |
+| `external_com_bias_rad` | `double` | `float` | 8 | 40 |  |
+| `x_ddot` | `double` | `float` | 8 | 48 |  |
+| `theta_ddot` | `double` | `float` | 8 | 56 |  |
+
+#### Sub-struct: `SimDriveTelemetryPayload`
+
+- C++ type: `SimDriveTelemetryPayload`
+- Python type: `SimDriveTelemetryPayload`
+- Wire size: `80` bytes
+
+| Field | C++ Type | Python Type | Bytes | Offset | Description |
+|---|---|---|---:|---:|---|
+| `target_wheel_velocity` | `double` | `float` | 8 | 0 |  |
+| `actual_wheel_velocity` | `double` | `float` | 8 | 8 |  |
+| `plant_velocity_error` | `double` | `float` | 8 | 16 |  |
+| `f_cmd` | `double` | `float` | 8 | 24 |  |
+| `f_app` | `double` | `float` | 8 | 32 |  |
+| `phase_error_steps` | `double` | `float` | 8 | 40 |  |
+| `missed_steps` | `double` | `float` | 8 | 48 |  |
+| `traction_limit_n` | `double` | `float` | 8 | 56 |  |
+| `motor_force_limit_n` | `double` | `float` | 8 | 64 |  |
+| `force_saturated` | `bool` | `bool` | 1 | 72 |  |
+
+#### Sub-struct: `SimMassScaleTelemetryPayload`
+
+- C++ type: `SimMassScaleTelemetryPayload`
+- Python type: `SimMassScaleTelemetryPayload`
+- Wire size: `24` bytes
+
+| Field | C++ Type | Python Type | Bytes | Offset | Description |
+|---|---|---|---:|---:|---|
+| `total_mass_scale` | `double` | `float` | 8 | 0 |  |
+| `first_mass_moment_scale` | `double` | `float` | 8 | 8 |  |
+| `pitch_inertia_scale` | `double` | `float` | 8 | 16 |  |
+
+#### Sub-struct: `SimPhysicsTelemetryPayload`
+
+- C++ type: `SimPhysicsTelemetryPayload`
+- Python type: `SimPhysicsTelemetryPayload`
+- Wire size: `104` bytes
+
+| Field | C++ Type | Python Type | Bytes | Offset | Description |
+|---|---|---|---:|---:|---|
+| `motor_max_force_n` | `double` | `float` | 8 | 0 |  |
+| `motor_no_load_speed_mps` | `double` | `float` | 8 | 8 |  |
+| `motor_velocity_damping` | `double` | `float` | 8 | 16 |  |
+| `motor_tau_s` | `double` | `float` | 8 | 24 |  |
+| `traction_coefficient` | `double` | `float` | 8 | 32 |  |
+| `pitch_damping` | `double` | `float` | 8 | 40 |  |
+| `cart_damping` | `double` | `float` | 8 | 48 |  |
+| `phase_error_limit_steps` | `double` | `float` | 8 | 56 |  |
+| `tire_stiffness_n_per_m` | `double` | `float` | 8 | 64 |  |
+| `tire_damping_n_s_per_m` | `double` | `float` | 8 | 72 |  |
+| `wheel_equivalent_mass_kg` | `double` | `float` | 8 | 80 |  |
+| `stepper_current_limit_a` | `double` | `float` | 8 | 88 |  |
+| `stepper_bus_voltage_v` | `double` | `float` | 8 | 96 |  |
+
+#### Sub-struct: `SimVelocityProvenancePayload`
+
+- C++ type: `SimVelocityProvenancePayload`
+- Python type: `SimVelocityProvenancePayload`
+- Wire size: `24` bytes
+
+| Field | C++ Type | Python Type | Bytes | Offset | Description |
+|---|---|---|---:|---:|---|
+| `emitted_step_velocity_sps` | `double` | `float` | 8 | 0 |  |
+| `synthetic_estimator_velocity_sps` | `double` | `float` | 8 | 8 |  |
+| `controller_feedback_velocity_sps` | `double` | `float` | 8 | 16 |  |
+
+#### Sub-struct: `SimBraceTelemetryPayload`
+
+- C++ type: `SimBraceTelemetryPayload`
+- Python type: `SimBraceTelemetryPayload`
+- Wire size: `32` bytes
+
+| Field | C++ Type | Python Type | Bytes | Offset | Description |
+|---|---|---|---:|---:|---|
+| `brace_pitch_deg` | `double` | `float` | 8 | 0 |  |
+| `brace_penetration_deg` | `double` | `float` | 8 | 8 |  |
+| `brace_torque_nm` | `double` | `float` | 8 | 16 |  |
+| `brace_enabled` | `bool` | `bool` | 1 | 24 |  |
+| `brace_contact_active` | `bool` | `bool` | 1 | 25 |  |
+
+#### Sub-struct: `SimRecoveryTelemetryPayload`
+
+- C++ type: `SimRecoveryTelemetryPayload`
+- Python type: `SimRecoveryTelemetryPayload`
+- Wire size: `2` bytes
+
+| Field | C++ Type | Python Type | Bytes | Offset | Description |
+|---|---|---|---:|---:|---|
+| `recovery_command_active` | `bool` | `bool` | 1 | 0 |  |
+| `fallover_inhibited` | `bool` | `bool` | 1 | 1 |  |
+
+#### Sub-struct: `SimStepperTelemetryPayload`
+
+- C++ type: `SimStepperTelemetryPayload`
+- Python type: `SimStepperTelemetryPayload`
+- Wire size: `40` bytes
+
+| Field | C++ Type | Python Type | Bytes | Offset | Description |
+|---|---|---|---:|---:|---|
+| `stepper_traction_utilization` | `double` | `float` | 8 | 0 |  |
+| `stepper_accumulated_slip_distance_m` | `double` | `float` | 8 | 8 |  |
+| `stepper_summed_torque_nm` | `double` | `float` | 8 | 16 |  |
+| `stepper_accumulated_cycle_slips_left` | `uint32_t` | `int` | 4 | 24 |  |
+| `stepper_accumulated_cycle_slips_right` | `uint32_t` | `int` | 4 | 28 |  |
+| `stepper_voltage_saturated_left` | `bool` | `bool` | 1 | 32 |  |
+| `stepper_voltage_saturated_right` | `bool` | `bool` | 1 | 33 |  |
 
 ### `MsgId::ExternalJoystickCommand`
 
@@ -594,36 +720,6 @@ documented messages reuse their message section.
 | `request_id` | `uint32_t` | `int` | 4 | 0 |  |
 | `reserved` | `uint32_t` | `int` | 4 | 4 |  |
 | `values` | `ConfigPidValuesPayload` | `ConfigPidValuesPayload` | 152 | 8 |  |
-
-#### Sub-struct: `ConfigPidValuesPayload`
-
-> The shared numeric controller configuration block carried by override and status messages.
-
-- C++ type: `ConfigPidValuesPayload`
-- Python type: `ConfigPidValuesPayload`
-- Wire size: `152` bytes
-
-| Field | C++ Type | Python Type | Bytes | Offset | Description |
-|---|---|---|---:|---:|---|
-| `drive_max_velocity_mps` | `double` | `float` | 8 | 0 |  |
-| `velocity_gain_per_s` | `double` | `float` | 8 | 8 |  |
-| `velocity_feedback_cutoff_hz` | `double` | `float` | 8 | 16 |  |
-| `outer_pitch_limit_deg` | `double` | `float` | 8 | 24 |  |
-| `fixed_com_trim_deg` | `double` | `float` | 8 | 32 |  |
-| `adaptive_com_trim_enabled` | `double` | `float` | 8 | 40 |  |
-| `adaptive_com_trim_gain_deg_per_mps_s` | `double` | `float` | 8 | 48 |  |
-| `adaptive_com_trim_limit_deg` | `double` | `float` | 8 | 56 |  |
-| `turn_max_sps` | `double` | `float` | 8 | 64 |  |
-| `balance_max_sps` | `double` | `float` | 8 | 72 |  |
-| `pitch_gain` | `double` | `float` | 8 | 80 |  |
-| `pitch_rate_gain` | `double` | `float` | 8 | 88 |  |
-| `pitch_accel_gain` | `double` | `float` | 8 | 96 |  |
-| `planner_max_acceleration_mps2` | `double` | `float` | 8 | 104 |  |
-| `planner_max_deceleration_mps2` | `double` | `float` | 8 | 112 |  |
-| `planner_max_jerk_mps3` | `double` | `float` | 8 | 120 |  |
-| `velocity_i_gain_per_s2` | `double` | `float` | 8 | 128 |  |
-| `velocity_i_leak_time_s` | `double` | `float` | 8 | 136 |  |
-| `velocity_i_acceleration_limit_mps2` | `double` | `float` | 8 | 144 |  |
 
 ### `MsgId::PidConfigStatus`
 

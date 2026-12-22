@@ -694,7 +694,7 @@ class RunRecorder:
                     "series": [
                         ("pitch_deg", "#2563EB", "Telemetry pitch"),
                         ("plant_pitch_deg", "#DC2626", "Plant pitch"),
-                        ("pitch_sp_deg", "#059669", "Pitch setpoint"),
+                        ("final_pitch_target_deg", "#059669", "Pitch setpoint"),
                     ],
                     "y_label": "Pitch (deg)",
                     "center_zero": True,

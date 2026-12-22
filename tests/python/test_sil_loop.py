@@ -68,7 +68,7 @@ def test_tick_driven_telemetry_stream(udp):
         payload = SystemTelemetryPayload.unpack(payload_bytes)
         assert payload.t_sec >= 0.0
         assert payload.age_ms >= 0.0
-        assert payload.pitch_deg == payload.pitch_deg
+        assert payload.attitude.pitch_deg == payload.attitude.pitch_deg
         assert payload.u_sps == payload.u_sps
         assert payload.run_id != 0
         assert payload.packet_seq > 0

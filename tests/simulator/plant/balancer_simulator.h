@@ -8,8 +8,8 @@
 
 #include "messages/balancer_msgs.h"
 #include "services/main/config.h"
-#include "simulator/simulator_config.h"
-#include "simulator/stepper_phase_actuator.h"
+#include "simulator/plant/simulator_config.h"
+#include "simulator/plant/stepper_phase_actuator.h"
 
 class BalancerSimulator {
  public:
@@ -22,7 +22,7 @@ class BalancerSimulator {
     double velocity = 0.0;
   };
 
-  struct Diagnostics {
+  struct DriveDiagnostics {
     double target_wheel_velocity = 0.0;
     double actual_wheel_velocity = 0.0;
     double velocity_error = 0.0;
@@ -32,10 +32,6 @@ class BalancerSimulator {
     double limited_drive_force = 0.0;
     double applied_drive_force = 0.0;
     double desired_tire_force = 0.0;
-    double external_force_n = 0.0;
-    double external_com_bias_rad = 0.0;
-    double x_ddot = 0.0;
-    double theta_ddot = 0.0;
     double phase_error_steps = 0.0;
     double missed_steps = 0.0;
     double traction_limit_n = 0.0;
@@ -44,99 +40,102 @@ class BalancerSimulator {
     bool phase_saturated = false;
     bool motor_force_saturated = false;
     bool traction_saturated = false;
-    // StepperPhase-only diagnostics. These remain internal simulator fields;
-    // the production telemetry wire schema is unchanged.
-    double stepper_commanded_microsteps_left = 0.0;
-    double stepper_commanded_microsteps_right = 0.0;
-    double stepper_commanded_field_angle_left_rad = 0.0;
-    double stepper_commanded_field_angle_right_rad = 0.0;
-    double stepper_commanded_field_electrical_angle_left_rad = 0.0;
-    double stepper_commanded_field_electrical_angle_right_rad = 0.0;
-    double stepper_commanded_field_velocity_mps = 0.0;
-    double stepper_actual_relative_angle_left_rad = 0.0;
-    double stepper_actual_relative_angle_right_rad = 0.0;
-    double stepper_actual_rotor_electrical_angle_left_rad = 0.0;
-    double stepper_actual_rotor_electrical_angle_right_rad = 0.0;
-    double stepper_electrical_phase_error_left_rad = 0.0;
-    double stepper_electrical_phase_error_right_rad = 0.0;
-    double stepper_torque_left_nm = 0.0;
-    double stepper_torque_right_nm = 0.0;
-    double stepper_summed_torque_nm = 0.0;
-    double stepper_damping_torque_left_nm = 0.0;
-    double stepper_damping_torque_right_nm = 0.0;
-    double stepper_applied_torque_left_nm = 0.0;
-    double stepper_applied_torque_right_nm = 0.0;
-    double stepper_motor_relative_velocity_left_rad_s = 0.0;
-    double stepper_motor_relative_velocity_right_rad_s = 0.0;
-    double stepper_actual_wheel_velocity_mps = 0.0;
-    double stepper_chassis_velocity_mps = 0.0;
-    // Electrical-profile contact/ground diagnostics.  The legacy wheel field
+  };
+
+  struct PlantDiagnostics {
+    double external_force_n = 0.0;
+    double external_com_bias_rad = 0.0;
+    double x_ddot = 0.0;
+    double theta_ddot = 0.0;
+  };
+
+  struct StepperSideDiagnostics {
+    struct Phase {
+      double commanded_microsteps = 0.0;
+      double commanded_field_angle_rad = 0.0;
+      double commanded_field_electrical_angle_rad = 0.0;
+      double actual_relative_angle_rad = 0.0;
+      double actual_rotor_electrical_angle_rad = 0.0;
+      double electrical_phase_error_rad = 0.0;
+      double unwrapped_electrical_phase_error_rad = 0.0;
+      double field_rotor_relative_velocity_rad_s = 0.0;
+      double electrical_cycle_index = 0.0;
+      double accumulated_electrical_cycle_slips = 0.0;
+      bool electrical_cycle_slipped = false;
+    };
+
+    struct Wheel {
+      double torque_nm = 0.0;
+      double damping_torque_nm = 0.0;
+      double applied_torque_nm = 0.0;
+      double motor_relative_velocity_rad_s = 0.0;
+      double wheel_angle_rad = 0.0;
+      double wheel_angular_velocity_rad_s = 0.0;
+      double requested_contact_force_n = 0.0;
+      double actual_contact_force_n = 0.0;
+      double traction_limit_n = 0.0;
+    };
+
+    struct Electrical {
+      double current_ref_a = 0.0;
+      double current_ref_b = 0.0;
+      double current_a = 0.0;
+      double current_b = 0.0;
+      double phase_voltage_a = 0.0;
+      double phase_voltage_b = 0.0;
+      double back_emf_a = 0.0;
+      double back_emf_b = 0.0;
+      double electrical_power_w = 0.0;
+      double mechanical_power_w = 0.0;
+      double resistive_loss_w = 0.0;
+      double magnetic_energy_j = 0.0;
+      bool voltage_saturated = false;
+    };
+
+    Phase phase{};
+    Wheel wheel{};
+    Electrical electrical{};
+  };
+
+  struct StepperDiagnostics {
+    StepperSideDiagnostics left{};
+    StepperSideDiagnostics right{};
+    double commanded_field_velocity_mps = 0.0;
+    double summed_torque_nm = 0.0;
+    double actual_wheel_velocity_mps = 0.0;
+    double chassis_velocity_mps = 0.0;
+    // Electrical-profile contact/ground diagnostics. The legacy wheel field
     // above remains for compatibility; these fields make the independent
     // wheel, chassis, and slip velocities explicit.
-    double stepper_wheel_surface_velocity_mps = 0.0;
-    double stepper_wheel_angle_left_rad = 0.0;
-    double stepper_wheel_angle_right_rad = 0.0;
-    double stepper_wheel_angular_velocity_left_rad_s = 0.0;
-    double stepper_wheel_angular_velocity_right_rad_s = 0.0;
-    double stepper_chassis_ground_velocity_mps = 0.0;
-    double stepper_slip_velocity_mps = 0.0;
-    double stepper_accumulated_slip_distance_m = 0.0;
-    double stepper_wheel_acceleration_mps2 = 0.0;
-    double stepper_requested_contact_force_n = 0.0;
-    double stepper_actual_contact_force_n = 0.0;
-    double stepper_traction_limit_n = 0.0;
-    double stepper_traction_utilization = 0.0;
-    double stepper_requested_contact_force_left_n = 0.0;
-    double stepper_requested_contact_force_right_n = 0.0;
-    double stepper_actual_contact_force_left_n = 0.0;
-    double stepper_actual_contact_force_right_n = 0.0;
-    double stepper_traction_limit_left_n = 0.0;
-    double stepper_traction_limit_right_n = 0.0;
-    bool stepper_traction_saturated = false;
-    bool stepper_contact_sticking = false;
-    bool stepper_static_contact_active = false;
-    double stepper_unwrapped_electrical_phase_error_left_rad = 0.0;
-    double stepper_unwrapped_electrical_phase_error_right_rad = 0.0;
-    double stepper_field_rotor_relative_velocity_left_rad_s = 0.0;
-    double stepper_field_rotor_relative_velocity_right_rad_s = 0.0;
-    double stepper_electrical_cycle_index_left = 0.0;
-    double stepper_electrical_cycle_index_right = 0.0;
-    double stepper_accumulated_electrical_cycle_slips_left = 0.0;
-    double stepper_accumulated_electrical_cycle_slips_right = 0.0;
-    bool stepper_electrical_cycle_slipped_left = false;
-    bool stepper_electrical_cycle_slipped_right = false;
-    // StepperPhaseElectrical-only diagnostics.
-    double stepper_current_ref_a_left = 0.0;
-    double stepper_current_ref_b_left = 0.0;
-    double stepper_current_a_left = 0.0;
-    double stepper_current_b_left = 0.0;
-    double stepper_phase_voltage_a_left = 0.0;
-    double stepper_phase_voltage_b_left = 0.0;
-    double stepper_back_emf_a_left = 0.0;
-    double stepper_back_emf_b_left = 0.0;
-    double stepper_electrical_power_left_w = 0.0;
-    double stepper_mechanical_power_left_w = 0.0;
-    double stepper_resistive_loss_left_w = 0.0;
-    double stepper_magnetic_energy_left_j = 0.0;
-    double stepper_current_ref_a_right = 0.0;
-    double stepper_current_ref_b_right = 0.0;
-    double stepper_current_a_right = 0.0;
-    double stepper_current_b_right = 0.0;
-    double stepper_phase_voltage_a_right = 0.0;
-    double stepper_phase_voltage_b_right = 0.0;
-    double stepper_back_emf_a_right = 0.0;
-    double stepper_back_emf_b_right = 0.0;
-    double stepper_electrical_power_right_w = 0.0;
-    double stepper_mechanical_power_right_w = 0.0;
-    double stepper_resistive_loss_right_w = 0.0;
-    double stepper_magnetic_energy_right_j = 0.0;
-    bool stepper_voltage_saturated_left = false;
-    bool stepper_voltage_saturated_right = false;
-    // Simulator-only brace diagnostics.  These are zero/inactive unless the
+    double wheel_surface_velocity_mps = 0.0;
+    double chassis_ground_velocity_mps = 0.0;
+    double slip_velocity_mps = 0.0;
+    double accumulated_slip_distance_m = 0.0;
+    double wheel_acceleration_mps2 = 0.0;
+    double requested_contact_force_n = 0.0;
+    double actual_contact_force_n = 0.0;
+    double traction_limit_n = 0.0;
+    double traction_utilization = 0.0;
+    bool traction_saturated = false;
+    bool contact_sticking = false;
+    bool static_contact_active = false;
+  };
+
+  struct BraceDiagnostics {
+    bool contact_active = false;
+    double penetration_rad = 0.0;
+    double torque_nm = 0.0;
+  };
+
+  struct Diagnostics {
+    DriveDiagnostics drive{};
+    PlantDiagnostics plant{};
+    // StepperPhase-only diagnostics. These remain internal simulator fields;
+    // the production telemetry wire schema is unchanged.
+    StepperDiagnostics stepper{};
+    // Simulator-only brace diagnostics. These are zero/inactive unless the
     // physical brace fixture is enabled and contacted.
-    bool brace_contact_active = false;
-    double brace_penetration_rad = 0.0;
-    double brace_torque_nm = 0.0;
+    BraceDiagnostics brace{};
   };
 
   struct LinearizedUprightModel {
@@ -189,6 +188,80 @@ class BalancerSimulator {
   const Diagnostics& diagnostics() const {
     return diagnostics_;
   }
+  ipc::SimPlantTelemetryPayload plant_telemetry() const {
+    return {
+        .plant_pitch_deg = units::rad_to_deg(state_.pitch),
+        .plant_pitch_rate_dps = units::rad_to_deg(state_.pitch_rate),
+        .plant_position_m = state_.position,
+        .plant_velocity_mps = state_.velocity,
+        .external_force_n = diagnostics_.plant.external_force_n,
+        .external_com_bias_rad = diagnostics_.plant.external_com_bias_rad,
+        .x_ddot = diagnostics_.plant.x_ddot,
+        .theta_ddot = diagnostics_.plant.theta_ddot,
+    };
+  }
+  ipc::SimDriveTelemetryPayload drive_telemetry() const {
+    const auto& d = diagnostics_.drive;
+    return {
+        .target_wheel_velocity = d.target_wheel_velocity,
+        .actual_wheel_velocity = d.actual_wheel_velocity,
+        .plant_velocity_error = d.velocity_error,
+        .f_cmd = d.f_cmd,
+        .f_app = d.f_app,
+        .phase_error_steps = d.phase_error_steps,
+        .missed_steps = d.missed_steps,
+        .traction_limit_n = d.traction_limit_n,
+        .motor_force_limit_n = d.motor_force_limit_n,
+        .force_saturated = d.command_saturated,
+    };
+  }
+  ipc::SimMassScaleTelemetryPayload mass_scale_telemetry() const {
+    return {
+        .total_mass_scale = cfg_.mass_scale.total_mass,
+        .first_mass_moment_scale = cfg_.mass_scale.first_mass_moment,
+        .pitch_inertia_scale = cfg_.mass_scale.pitch_inertia,
+    };
+  }
+  ipc::SimPhysicsTelemetryPayload physics_telemetry() const {
+    return {
+        .motor_max_force_n = physics_.force.max_force_n,
+        .motor_no_load_speed_mps = physics_.force.no_load_speed_mps,
+        .motor_velocity_damping = physics_.force.motor_velocity_damping,
+        .motor_tau_s = physics_.force.motor_tau_s,
+        .traction_coefficient = physics_.contact.traction_coefficient,
+        .pitch_damping = physics_.body.pitch_damping,
+        .cart_damping = physics_.body.cart_damping,
+        .phase_error_limit_steps = physics_.force.phase_error_limit_steps,
+        .tire_stiffness_n_per_m = physics_.force.tire_stiffness_n_per_m,
+        .tire_damping_n_s_per_m = physics_.force.tire_damping_n_s_per_m,
+        .wheel_equivalent_mass_kg = physics_.force.wheel_equivalent_mass_kg,
+        .stepper_current_limit_a = physics_.stepper.current_limit_a,
+        .stepper_bus_voltage_v = physics_.stepper.bus_voltage_v,
+    };
+  }
+  ipc::SimBraceTelemetryPayload brace_telemetry() const {
+    return {
+        .brace_pitch_deg = cfg_.brace.pitch_deg,
+        .brace_penetration_deg = units::rad_to_deg(diagnostics_.brace.penetration_rad),
+        .brace_torque_nm = diagnostics_.brace.torque_nm,
+        .brace_enabled = cfg_.brace.enabled,
+        .brace_contact_active = diagnostics_.brace.contact_active,
+    };
+  }
+  ipc::SimStepperTelemetryPayload stepper_telemetry() const {
+    const auto& s = diagnostics_.stepper;
+    return {
+        .stepper_traction_utilization = s.traction_utilization,
+        .stepper_accumulated_slip_distance_m = s.accumulated_slip_distance_m,
+        .stepper_summed_torque_nm = s.summed_torque_nm,
+        .stepper_accumulated_cycle_slips_left =
+            static_cast<uint32_t>(s.left.phase.accumulated_electrical_cycle_slips),
+        .stepper_accumulated_cycle_slips_right =
+            static_cast<uint32_t>(s.right.phase.accumulated_electrical_cycle_slips),
+        .stepper_voltage_saturated_left = s.left.electrical.voltage_saturated,
+        .stepper_voltage_saturated_right = s.right.electrical.voltage_saturated,
+    };
+  }
   const stepper_phase::Output& stepper_phase_output() const {
     return stepper_phase_actuator_.output();
   }
@@ -210,7 +283,35 @@ class BalancerSimulator {
   static std::array<double, 4> overdamped_candidate_poles(const SimulatorPhysics& physics);
 
  private:
+  enum class IntegrationScheme {
+    Trapezoidal,
+    SemiImplicitEuler,
+  };
+
+  struct RigidBodyStepInput {
+    double horizontal_force_n = 0.0;
+    double body_torque_nm = 0.0;
+    double total_wheel_inertia_kg_m2 = 0.0;
+    double wheel_radius_m = 0.0;
+    double dt_s = 0.0;
+    IntegrationScheme integration = IntegrationScheme::SemiImplicitEuler;
+    bool enable_contact_friction = false;
+    bool clamp_pitch_after_step = true;
+  };
+
+  struct RigidBodyStepResult {
+    double x_ddot = 0.0;
+    double theta_ddot = 0.0;
+    bool static_contact = false;
+  };
+
   void step_once(double dt_s);
+  void step_stepper_once(double dt_s);
+  void step_direct_force_once(double dt_s, double avg_steps_per_sec, double target_wheel_velocity);
+  void step_compliant_tire_once(double dt_s, double avg_steps_per_sec,
+                                double target_wheel_velocity);
+  RigidBodyStepResult step_rigid_body(const RigidBodyStepInput& input);
+  void clamp_fallen_state();
   void step_stepper_electrical_once(double dt_s, double commanded_left_steps,
                                     double commanded_right_steps,
                                     double field_velocity_left_mps,
@@ -225,23 +326,21 @@ class BalancerSimulator {
   static StepperMassMatrix stepper_mass_matrix_with_cosine(
       const SimulatorPhysics& physics, double cos_pitch, const MassProperties& mass);
 
-  Config cfg_;
-  SimulatorPhysics physics_;
-  MassProperties mass_;
-  State state_{};
-  double left_target_sps_{0.0};
-  double right_target_sps_{0.0};
-  double actual_wheel_velocity_{0.0};
-  double applied_drive_force_{0.0};
-  double actuator_time_s_{0.0};
-  double delayed_command_sps_{0.0};
   struct DelayedCommand {
     double time_s = 0.0;
     double command_sps = 0.0;
   };
-  std::deque<DelayedCommand> command_history_;
-  double wheel_position_m_{0.0};
-  double wheel_velocity_mps_{0.0};
+
+  struct ActuatorCommandState {
+    double left_target_sps = 0.0;
+    double right_target_sps = 0.0;
+    double actuator_time_s = 0.0;
+    double delayed_command_sps = 0.0;
+    std::deque<DelayedCommand> history;
+
+    double delayedTarget(double dt_s, double target_sps, double delay_s);
+  };
+
   // Each rotor has its own mechanical motion and electrical synchronization
   // history. Absolute rim speed is relative_velocity_mps + r * pitch_rate.
   struct WheelState {
@@ -251,20 +350,41 @@ class BalancerSimulator {
 
     void observe_phase(double unwrapped_error_rad);
   };
-  WheelState left_wheel_;
-  WheelState right_wheel_;
-  double accumulated_slip_distance_m_{0.0};
-  double emitted_steps_avg_{0.0};
-  double emitted_left_steps_{0.0};
-  double emitted_right_steps_{0.0};
-  double continuous_field_left_steps_{0.0};
-  double continuous_field_right_steps_{0.0};
-  bool have_external_emitted_step_indices_{false};
-  double missed_distance_m_{0.0};
-  bool have_external_emitted_steps_{false};
+
+  struct DrivetrainState {
+    double applied_drive_force = 0.0;
+    double wheel_position_m = 0.0;
+    double wheel_velocity_mps = 0.0;
+    WheelState left_wheel{};
+    WheelState right_wheel{};
+    double accumulated_slip_distance_m = 0.0;
+    double missed_distance_m = 0.0;
+  };
+
+  struct EmittedStepState {
+    double avg_steps = 0.0;
+    double left_steps = 0.0;
+    double right_steps = 0.0;
+    double continuous_field_left_steps = 0.0;
+    double continuous_field_right_steps = 0.0;
+    bool have_external_steps = false;
+    bool have_external_step_indices = false;
+  };
+
+  struct DisturbanceState {
+    double external_force_n = 0.0;
+    double external_com_bias_rad = 0.0;
+  };
+
+  Config cfg_;
+  SimulatorPhysics physics_;
+  MassProperties mass_;
+  State state_{};
+  ActuatorCommandState command_{};
+  DrivetrainState drivetrain_{};
+  EmittedStepState steps_{};
+  DisturbanceState disturbance_{};
   std::optional<std::array<double, 2>> stepper_direct_torque_for_test_;
-  double external_force_n_{0.0};
-  double external_com_bias_rad_{0.0};
   stepper_phase::Actuator stepper_phase_actuator_;
   stepper_phase::ElectricalActuator stepper_phase_electrical_actuator_;
   Diagnostics diagnostics_{};

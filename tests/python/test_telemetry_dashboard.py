@@ -27,11 +27,14 @@ from generated_balancer import (
     SimulatorTelemetryPayload,
     SystemTelemetryPayload,
 )
+from tools.telemetry_projection import flat_telemetry_projection
 from tools.telemetry_dashboard.server import (
     DISPLAY_HISTORY_POINTS,
     DISPLAY_HISTORY_SECONDS,
     DISPLAY_HZ,
     SYSTEM_TELEMETRY_ID,
+    TELEMETRY_FIELDS,
+    DesktopXboxController,
     JoystickCommandController,
     DeploymentManager,
     CsvLogger,
@@ -43,9 +46,12 @@ from tools.telemetry_dashboard.server import (
     SseHub,
     TelemetryState,
     UdpReceiver,
+    axes_to_xbox_command,
     load_playback_csv,
     make_handler,
+    normalize_js_axis,
     parse_args,
+    parse_js_event,
     resolve_ssh_alias,
     resolve_udp_host,
     SourceController,
@@ -76,47 +82,111 @@ import tools.telemetry_dashboard.server
     assert result.returncode == 0, result.stderr
 
 
-def telemetry_packet(**changes: float | int) -> bytes:
+def telemetry_packet(*, pitch_deg: float | None = None, **changes: object) -> bytes:
     base = SystemTelemetryPayload.unpack(bytes(SystemTelemetryPayload.WIRE_SIZE))
+    if pitch_deg is not None:
+        changes["attitude"] = dataclasses.replace(base.attitude, pitch_deg=pitch_deg)
     return struct.pack("<H", SYSTEM_TELEMETRY_ID) + dataclasses.replace(base, **changes).pack()
 
 
 def test_generated_telemetry_wire_sizes_and_round_trip():
-    assert SystemTelemetryPayload.WIRE_SIZE == 392
-    assert SimulatorTelemetryPayload.WIRE_SIZE == 592
+    base = SystemTelemetryPayload.unpack(bytes(SystemTelemetryPayload.WIRE_SIZE))
     sample = dataclasses.replace(
-        SystemTelemetryPayload.unpack(bytes(SystemTelemetryPayload.WIRE_SIZE)),
+        base,
         run_id=17,
         packet_seq=23,
         loop_seq=29,
         sender_monotonic_ns=31,
+        active_config_generation=99,
+        command_saturated=True,
+        imu=dataclasses.replace(base.imu, fused_pitch_deg=-2.5),
+        motors=dataclasses.replace(
+            base.motors, right_actual_steps=-5678, actuator_saturation_flags=3
+        ),
+        attitude=dataclasses.replace(base.attitude, pitch_deg=1.25),
+        observer=dataclasses.replace(base.observer, completed_step_acceleration_sps2=-88.25),
+        balance=dataclasses.replace(base.balance, pitch_feedback_sps=11.25),
+        motion=dataclasses.replace(
+            base.motion, user_velocity_mps=0.75, velocity_anti_windup_active=True
+        ),
+        active_pid=dataclasses.replace(
+            base.active_pid, drive_max_velocity_mps=1.5, pitch_gain=6001.0
+        ),
     )
-    assert SystemTelemetryPayload.unpack(sample.pack()) == sample
+    packed = sample.pack()
+    assert len(packed) == SystemTelemetryPayload.WIRE_SIZE
+    decoded = SystemTelemetryPayload.unpack(packed)
+    assert decoded == sample
+    assert decoded.imu.fused_pitch_deg == -2.5
+    assert decoded.motors.right_actual_steps == -5678
+    assert decoded.motors.actuator_saturation_flags == 3
+    assert decoded.command_saturated
+    assert decoded.balance.pitch_feedback_sps == 11.25
+    assert decoded.active_pid.pitch_gain == 6001.0
+    assert decoded.active_config_generation == 99
+    assert decoded.observer.completed_step_acceleration_sps2 == -88.25
+    assert (decoded.packet_seq, decoded.loop_seq, decoded.sender_monotonic_ns) == (23, 29, 31)
+    assert decoded.motion.user_velocity_mps == 0.75
+    assert decoded.active_pid.drive_max_velocity_mps == 1.5
+    assert decoded.motion.velocity_anti_windup_active
+    with pytest.raises(struct.error):
+        SystemTelemetryPayload.unpack(packed[:-1])
+
     simulator = SimulatorTelemetryPayload.unpack(bytes(SimulatorTelemetryPayload.WIRE_SIZE))
     simulator.system = sample
     assert SimulatorTelemetryPayload.unpack(simulator.pack()).system == sample
 
+    from tests.python.support.simulator_service import _inspect_telemetry_header
+
+    simulator.system.run_id = 0x12345678
+    simulator.plant.plant_pitch_deg = -42.25
+    assert _inspect_telemetry_header(simulator.pack()) == (0x12345678, -42.25)
+
+
+def test_flat_telemetry_projection_preserves_order_and_rejects_duplicates():
+    projection = flat_telemetry_projection(SystemTelemetryPayload)
+    assert len(projection.names) == 80
+    assert projection.names[14] == "raw_acc_pitch_deg"
+    assert projection.names[18] == "left_target_sps"
+    assert projection.names[27] == "pitch_deg"
+    assert projection.names[34] == "raw_completed_velocity_sps"
+    assert projection.names[38] == "pitch_feedback_sps"
+    assert projection.names[42] == "user_velocity_mps"
+    assert projection.names[61] == "drive_max_velocity_mps"
+    assert projection.names[-1] == "velocity_i_acceleration_limit_mps2"
+
+    sim_projection = flat_telemetry_projection(SimulatorTelemetryPayload)
+    assert "system" not in sim_projection.names
+    assert sim_projection.names[: len(projection.names)] == projection.names
+    assert sim_projection.names[len(projection.names)] == "seed"
+
+    dup_nested = dataclasses.make_dataclass("_DupNested", [("pitch_deg", float)])
+    dup_outer = dataclasses.make_dataclass(
+        "_DupOuter", [("pitch_deg", float), ("nested", dup_nested)]
+    )
+
+    with pytest.raises(ValueError, match="Duplicate telemetry leaf field 'pitch_deg'"):
+        flat_telemetry_projection(dup_outer)
+
 
 def test_dashboard_decodes_generated_payload_and_latches_flags():
     state = TelemetryState("pi.local")
-    packet = telemetry_packet(
-        pitch_deg=-1.25,
-        corrected_axle_velocity_sps=-50.0,
-        left_actual_steps=123,
-        right_actual_steps=87,
-        u_sps=123.5,
-        controller_fault_flags=0x12,
-        controller_saturation_flags=0x04,
-        actuator_saturation_flags=0x03,
-        actuator_fault=1.0,
-        trim_learning_enabled=1,
-        trim_learning_block_reason=0,
-        pitch_feedback_sps=11.0,
-        pitch_rate_feedback_sps=12.0,
-        active_pitch_gain_sps_per_rad=6000.0,
-        active_pitch_rate_gain_sps_per_rad_s=500.0,
-        active_config_generation=99,
-    )
+    sample = SystemTelemetryPayload.unpack(bytes(SystemTelemetryPayload.WIRE_SIZE))
+    sample.attitude.pitch_deg = -1.25
+    sample.observer.corrected_axle_velocity_sps = -50.0
+    sample.motors.left_actual_steps = 123
+    sample.motors.right_actual_steps = 87
+    sample.motors.actuator_saturation_flags = 3
+    sample.u_sps = 123.5
+    sample.controller_fault_flags = 0x12
+    sample.controller_saturation_flags = 0x04
+    sample.actuator_fault = True
+    sample.balance.pitch_feedback_sps = 11.0
+    sample.balance.pitch_rate_feedback_sps = 12.0
+    sample.active_pid.pitch_gain = 6000.0
+    sample.active_pid.pitch_rate_gain = 500.0
+    sample.active_config_generation = 99
+    packet = struct.pack("<H", SYSTEM_TELEMETRY_ID) + sample.pack()
 
     assert state.accept(packet, received_at=10.0)
     telemetry, status = state.snapshot(display_rate_hz=25.0)
@@ -125,8 +195,6 @@ def test_dashboard_decodes_generated_payload_and_latches_flags():
     assert telemetry["motion"]["left_actual_steps"] == 123
     assert telemetry["motion"]["right_actual_steps"] == 87
     assert telemetry["controller"]["command_sps"] == 123.5
-    assert telemetry["controller"]["trim_learning_enabled"] is True
-    assert telemetry["controller"]["trim_learning_block_reason"] == 0
     assert telemetry["controller"]["pitch_feedback_sps"] == 11.0
     assert telemetry["controller"]["pitch_rate_feedback_sps"] == 12.0
     assert telemetry["controller"]["active_pitch_gain_sps_per_rad"] == 6000.0
@@ -284,6 +352,124 @@ def test_dashboard_classifies_transport_and_combined_gaps():
         received_at=8.250,
     )
     assert combined.snapshot(50.0)[1]["last_gap_classification"] == "receiver_and_sender_gap"
+
+
+def test_dashboard_distinguishes_cadence_consistent_loss_from_sender_stall():
+    state = TelemetryState("pi.local")
+    # Establish a 400 Hz (2.5 ms) baseline.
+    for index in range(1, 5):
+        assert state.accept(
+            telemetry_packet(
+                run_id=50,
+                packet_seq=index,
+                loop_seq=index,
+                sender_monotonic_ns=1_000_000_000 + index * 2_500_000,
+                t_sec=index * 0.0025,
+            ),
+            received_at=10.0 + index * 0.0025,
+        )
+
+    # Burst drop > 100 ms on steady 400 Hz cadence (53 steps = 132.5 ms) is transport loss.
+    assert state.accept(
+        telemetry_packet(
+            run_id=50,
+            packet_seq=57,
+            loop_seq=57,
+            sender_monotonic_ns=1_000_000_000 + 57 * 2_500_000,
+            t_sec=57 * 0.0025,
+        ),
+        received_at=10.0101,
+    )
+    _, status = state.snapshot(50.0)
+    assert status["last_telemetry_gap"]["event"] == "telemetry_packet_gap"
+    assert status["last_telemetry_gap"]["classification"] == "packet_or_transport_gap"
+    assert status["last_telemetry_gap"]["packet_gap_count"] == 52
+
+    # Long receive outage with steady 400 Hz sender cadence is receiver_or_network_pause.
+    assert state.accept(
+        telemetry_packet(
+            run_id=50,
+            packet_seq=2464,
+            loop_seq=2464,
+            sender_monotonic_ns=1_000_000_000 + 2464 * 2_500_000,
+            t_sec=2464 * 0.0025,
+        ),
+        received_at=15.379,
+    )
+    _, status = state.snapshot(50.0)
+    assert status["last_telemetry_gap"]["event"] == "udp_receive_pause"
+    assert status["last_telemetry_gap"]["classification"] == "receiver_or_network_pause"
+    assert status["last_telemetry_gap"]["packet_gap_count"] == 2406
+
+    # Loop-only gap > 100 ms on steady 400 Hz cadence stays loop_without_packet_gap.
+    assert state.accept(
+        telemetry_packet(
+            run_id=50,
+            packet_seq=2465,
+            loop_seq=2515,
+            sender_monotonic_ns=1_000_000_000 + 2515 * 2_500_000,
+            t_sec=2515 * 0.0025,
+        ),
+        received_at=15.380,
+    )
+    _, status = state.snapshot(50.0)
+    assert status["last_telemetry_gap"]["event"] == "telemetry_packet_gap"
+    assert status["last_telemetry_gap"]["classification"] == "loop_without_packet_gap"
+
+    # Real sender stall with 2 dropped packets still classifies as sender_control_dispatch_pause.
+    assert state.accept(
+        telemetry_packet(
+            run_id=50,
+            packet_seq=2468,
+            loop_seq=2518,
+            sender_monotonic_ns=1_000_000_000 + 2518 * 2_500_000 + 250_000_000,
+            t_sec=2518 * 0.0025 + 0.25,
+        ),
+        received_at=15.381,
+    )
+    _, status = state.snapshot(50.0)
+    assert status["last_telemetry_gap"]["event"] == "telemetry_packet_gap"
+    assert status["last_telemetry_gap"]["classification"] == "sender_control_dispatch_pause"
+
+    # Real combined stall with dropped packets still classifies as receiver_and_sender_gap.
+    assert state.accept(
+        telemetry_packet(
+            run_id=50,
+            packet_seq=2471,
+            loop_seq=2521,
+            sender_monotonic_ns=1_000_000_000 + 2521 * 2_500_000 + 500_000_000,
+            t_sec=2521 * 0.0025 + 0.50,
+        ),
+        received_at=15.631,
+    )
+    _, status = state.snapshot(50.0)
+    assert status["last_telemetry_gap"]["event"] == "telemetry_gap"
+    assert status["last_telemetry_gap"]["classification"] == "receiver_and_sender_gap"
+
+    # Run reset clears the learned 400 Hz cadence so a 100 Hz run's transport drop is not mislabeled.
+    assert state.accept(
+        telemetry_packet(
+            run_id=51,
+            packet_seq=1,
+            loop_seq=1,
+            sender_monotonic_ns=100_000_000,
+            t_sec=0.0,
+        ),
+        received_at=16.0,
+    )
+    assert state.accept(
+        telemetry_packet(
+            run_id=51,
+            packet_seq=16,
+            loop_seq=16,
+            sender_monotonic_ns=250_000_000,
+            t_sec=0.15,
+        ),
+        received_at=16.001,
+    )
+    _, status = state.snapshot(50.0)
+    assert status["last_telemetry_gap"]["event"] == "telemetry_packet_gap"
+    assert status["last_telemetry_gap"]["classification"] == "packet_or_transport_gap"
 
 
 def test_browser_cache_rollover_is_batched():
@@ -490,23 +676,64 @@ def test_joystick_heartbeat_and_neutral_cleanup_are_explicit():
 def test_csv_logger_writes_every_raw_field_with_fixed_header(tmp_path):
     logger = CsvLogger(tmp_path, max_bytes=1024 * 1024, retain_count=2)
     state = TelemetryState("pi.local", logger)
+    sample = SystemTelemetryPayload.unpack(bytes(SystemTelemetryPayload.WIRE_SIZE))
+    sample.imu.raw_acc_pitch_deg = 0.5
+    sample.imu.fused_pitch_deg = -0.75
+    sample.imu.gyro_pitch_rate_dps = 1.5
+    sample.imu.filtered_pitch_rate_dps = 2.0
+    sample.motors.left_target_sps = 120.0
+    sample.motors.right_target_sps = -110.0
+    sample.motors.left_slewed_sps = 100.0
+    sample.motors.right_slewed_sps = -90.0
+    sample.motors.motor_update_dt_ms = 2.5
+    sample.motors.motor_feedback_age_ms = 0.25
+    sample.motors.actuator_saturation_flags = 3
+    sample.balance.pitch_feedback_sps = 13.5
+    sample.active_pid.pitch_gain = 6002.0
+    sample.observer.velocity_control_sps = 42.5
+    sample.motion.user_velocity_mps = 0.25
+    sample.active_pid.drive_max_velocity_mps = 1.5
+    sample.motion.reference_jerk_mps3 = 1.25
     for index in range(400):
-        assert state.accept(telemetry_packet(pitch_deg=-1.25 + index), received_at=10.0 + index / 400.0)
+        sample.attitude.pitch_deg = -1.25 + index
+        sample.motors.left_actual_steps = 11 + index
+        sample.motors.right_actual_steps = -22 - index
+        packet = struct.pack("<H", SYSTEM_TELEMETRY_ID) + sample.pack()
+        assert state.accept(packet, received_at=10.0 + index / 400.0)
     logger.close()
     log_path = next(tmp_path.glob("telemetry_*.csv"))
     with log_path.open(newline="", encoding="utf-8") as handle:
-        rows = list(csv.DictReader(handle))
-    assert "received_at_unix_s" in rows[0]
-    assert "motor_feedback_age_ms" in rows[0]
-    assert "left_slewed_sps" in rows[0]
-    assert "right_slewed_sps" in rows[0]
-    assert "actuator_saturation_flags" in rows[0]
+        reader = csv.DictReader(handle)
+        header = list(reader.fieldnames or [])
+        rows = list(reader)
+    assert header == ["received_at_unix_s", "received_at_monotonic_s", *TELEMETRY_FIELDS]
     assert "packet_seq" in rows[0]
     assert "loop_seq" in rows[0]
     assert "sender_monotonic_ns" in rows[0]
     assert float(rows[0]["pitch_deg"]) == -1.25
+    assert float(rows[0]["raw_acc_pitch_deg"]) == 0.5
+    assert float(rows[0]["fused_pitch_deg"]) == -0.75
+    assert float(rows[0]["gyro_pitch_rate_dps"]) == 1.5
+    assert float(rows[0]["filtered_pitch_rate_dps"]) == 2.0
+    assert float(rows[0]["left_target_sps"]) == 120.0
+    assert float(rows[0]["right_target_sps"]) == -110.0
+    assert float(rows[0]["left_slewed_sps"]) == 100.0
+    assert float(rows[0]["right_slewed_sps"]) == -90.0
+    assert float(rows[0]["motor_update_dt_ms"]) == 2.5
+    assert float(rows[0]["motor_feedback_age_ms"]) == 0.25
+    assert int(rows[0]["left_actual_steps"]) == 11
+    assert int(rows[0]["right_actual_steps"]) == -22
+    assert int(rows[0]["actuator_saturation_flags"]) == 0x03
+    assert float(rows[0]["pitch_feedback_sps"]) == 13.5
+    assert float(rows[0]["pitch_gain"]) == 6002.0
+    assert float(rows[0]["velocity_control_sps"]) == 42.5
+    assert float(rows[0]["user_velocity_mps"]) == 0.25
+    assert float(rows[0]["drive_max_velocity_mps"]) == 1.5
+    assert float(rows[0]["reference_jerk_mps3"]) == 1.25
     assert len(rows) == 400
     assert float(rows[-1]["pitch_deg"]) == 397.75
+    assert int(rows[-1]["left_actual_steps"]) == 410
+    assert int(rows[-1]["right_actual_steps"]) == -421
 
 
 def test_csv_logger_rolls_at_hardware_run_boundary_without_losing_rows(tmp_path):
@@ -1160,3 +1387,241 @@ def test_sse_ignores_windows_client_connection_abort():
             pass
 
     handler_type._stream(Handler())
+
+
+def test_desktop_xbox_axis_mapping_and_deadzone_are_symmetric():
+    event = struct.pack("<IhBB", 0, -16384, 0x82, 1)
+    assert parse_js_event(event) == (0x02, 1, -16384)
+
+    assert normalize_js_axis(0) == 0.0
+    assert normalize_js_axis(1600) == 0.0
+    assert normalize_js_axis(-1600) == 0.0
+    assert normalize_js_axis(32767) == pytest.approx(1.0, abs=1e-4)
+    assert normalize_js_axis(-32768) == -1.0
+    assert normalize_js_axis(16384) == pytest.approx(-normalize_js_axis(-16384))
+
+    assert axes_to_xbox_command({1: -0.5, 3: 0.25}) == (0.5, 0.25)
+    assert axes_to_xbox_command({1: 0.5, 3: -0.25}) == (-0.5, -0.25)
+
+
+def test_desktop_xbox_controller_gates_releases_and_reconnects():
+    import os
+
+    def pack_axis(axis: int, value: int, *, init: bool = False) -> bytes:
+        event_type = 0x02 | (0x80 if init else 0x00)
+        return struct.pack("<IhBB", 0, value, event_type, axis)
+
+    state = TelemetryState("rpi4")
+    receiver = Mock()
+    receiver.send_message.return_value = True
+    command_controller = JoystickCommandController(state, receiver)
+
+    pipes: list[tuple[int, int]] = []
+    available: list[Path] = [Path("/dev/input/js0")]
+
+    def fake_open(_path: Path) -> int:
+        r_fd, w_fd = os.pipe()
+        os.set_blocking(r_fd, False)
+        pipes.append((r_fd, w_fd))
+        return r_fd
+
+    xbox = DesktopXboxController(
+        state,
+        command_controller,
+        send_interval_s=0.02,
+        rescan_interval_s=1.0,
+        device_finder=lambda: list(available),
+        opener=fake_open,
+    )
+    try:
+        # Connects on first poll, stays idle while run is inactive.
+        xbox.poll_once(now=10.0)
+        assert xbox.status()["connected"]
+        assert xbox.status()["device"] == "/dev/input/js0"
+        _, w_fd = pipes[-1]
+        os.write(w_fd, pack_axis(1, -32768, init=True) + pack_axis(3, 0, init=True))
+        xbox.poll_once(now=10.02)
+        assert not receiver.send_message.called
+        assert not xbox.status()["active"]
+
+        # Once live and run_active, forwards positive forward command.
+        state.set_run_active(True)
+        xbox.poll_once(now=10.04)
+        assert xbox.status()["active"]
+        assert xbox.status()["forward"] == 1.0
+        assert receiver.send_message.call_count == 1
+        msg_id, encoded = receiver.send_message.call_args.args
+        assert msg_id == 3011
+        assert JoystickCommandPayload.unpack(encoded).forward == 1.0
+
+        # Heartbeat respects send_interval_s.
+        xbox.poll_once(now=10.05)
+        assert receiver.send_message.call_count == 1
+        xbox.poll_once(now=10.06)
+        assert receiver.send_message.call_count == 2
+
+        # Symmetric reverse and turn.
+        os.write(w_fd, pack_axis(1, 32767) + pack_axis(3, -32768))
+        xbox.poll_once(now=10.08)
+        _, encoded = receiver.send_message.call_args.args
+        decoded = JoystickCommandPayload.unpack(encoded)
+        assert decoded.forward == pytest.approx(-1.0, abs=1e-4)
+        assert decoded.turn == -1.0
+
+        # Returning to neutral sends neutral exactly once so web control is unhindered.
+        os.write(w_fd, pack_axis(1, 0) + pack_axis(3, 0))
+        xbox.poll_once(now=10.10)
+        assert not xbox.status()["active"]
+        count_after_neutral = receiver.send_message.call_count
+        _, encoded = receiver.send_message.call_args.args
+        assert JoystickCommandPayload.unpack(encoded).forward == 0.0
+        assert JoystickCommandPayload.unpack(encoded).turn == 0.0
+        xbox.poll_once(now=10.20)
+        assert receiver.send_message.call_count == count_after_neutral
+
+        # Active disconnect (EOF on write end) sends neutral once and marks disconnected.
+        os.write(w_fd, pack_axis(1, -32768))
+        xbox.poll_once(now=10.22)
+        assert xbox.status()["active"]
+        count_before_disconnect = receiver.send_message.call_count
+        os.close(w_fd)
+        xbox.poll_once(now=10.24)
+        assert not xbox.status()["connected"]
+        assert not xbox.status()["active"]
+        assert receiver.send_message.call_count == count_before_disconnect + 1
+        _, encoded = receiver.send_message.call_args.args
+        assert JoystickCommandPayload.unpack(encoded).forward == 0.0
+
+        # Reconnects after rescan interval.
+        xbox.poll_once(now=11.50)
+        assert xbox.status()["connected"]
+        assert len(pipes) == 2
+    finally:
+        xbox.close()
+        for _, w_fd in pipes:
+            try:
+                os.close(w_fd)
+            except OSError:
+                pass
+
+
+def test_dashboard_joystick_get_reports_desktop_xbox_status():
+    state = TelemetryState("rpi4")
+    hub = SseHub(state)
+    receiver = Mock()
+    command_controller = JoystickCommandController(state, receiver)
+    xbox_controller = DesktopXboxController(
+        state, command_controller, device_finder=lambda: []
+    )
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        make_handler(hub, state, None, None, None, command_controller, xbox_controller),
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        data = json.load(
+            urllib.request.urlopen(
+                f"http://127.0.0.1:{server.server_address[1]}/api/joystick", timeout=1
+            )
+        )
+        assert data == {
+            "connected": False,
+            "device": None,
+            "active": False,
+            "forward": 0.0,
+            "turn": 0.0,
+        }
+    finally:
+        xbox_controller.close()
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+    args = parse_args(["--no-xbox", "--joystick-device", "/dev/input/js2"])
+    assert args.no_xbox is True
+    assert args.joystick_device == Path("/dev/input/js2")
+
+
+def test_dashboard_main_disables_desktop_xbox_auto_polling(tmp_path):
+    from tools.telemetry_dashboard import server as dashboard_server
+
+    captured: dict[str, object] = {}
+    receiver = Mock()
+    receiver.send_message.return_value = True
+    receiver.run.return_value = None
+    receiver.close.return_value = None
+    receiver.current_target.return_value = "rpi4"
+    heartbeat = Mock()
+    heartbeat.run.return_value = None
+    heartbeat.close.return_value = None
+
+    def fake_telemetry_state(target, logger):
+        state = TelemetryState(target, logger)
+        state.set_run_active(True)
+        return state
+
+    orig_serve_forever = ThreadingHTTPServer.serve_forever
+
+    def fake_serve_forever(httpd):
+        server_thread = threading.Thread(target=orig_serve_forever, args=(httpd,), daemon=True)
+        server_thread.start()
+        try:
+            port = httpd.server_address[1]
+            base = f"http://127.0.0.1:{port}"
+            captured["get"] = json.load(urllib.request.urlopen(f"{base}/api/joystick", timeout=2))
+            for body in ({"forward": 0.4, "turn": -0.2}, {"forward": 0.0, "turn": 0.0}):
+                req = urllib.request.Request(
+                    f"{base}/api/joystick",
+                    data=json.dumps(body).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=2) as resp:
+                    assert resp.status == 200
+        finally:
+            httpd.shutdown()
+            server_thread.join(timeout=2.0)
+
+    with patch.object(dashboard_server, "SERVER_LOG_DIR", tmp_path), patch.object(
+        dashboard_server,
+        "find_joystick_devices",
+        side_effect=AssertionError("find_joystick_devices must not be called"),
+    ), patch.object(
+        dashboard_server,
+        "DesktopXboxController",
+        side_effect=AssertionError("DesktopXboxController must not be instantiated"),
+    ), patch.object(
+        dashboard_server, "TelemetryState", side_effect=fake_telemetry_state
+    ), patch.object(
+        dashboard_server, "UdpReceiver", return_value=receiver
+    ), patch.object(
+        dashboard_server, "PiHeartbeat", return_value=heartbeat
+    ), patch.object(
+        ThreadingHTTPServer, "serve_forever", autospec=True, side_effect=fake_serve_forever
+    ):
+        rc = dashboard_server.main(["--port", "0", "--joystick-device", "/dev/input/js0"])
+
+    assert rc == 0
+    assert captured["get"] == {
+        "connected": False,
+        "device": None,
+        "active": False,
+        "forward": 0.0,
+        "turn": 0.0,
+    }
+    sent = [
+        (call.args[0], JoystickCommandPayload.unpack(call.args[1]))
+        for call in receiver.send_message.call_args_list
+    ]
+    # POST nonzero, POST explicit neutral release, and shutdown safety neutral from sources.close().
+    assert len(sent) == 3
+    assert sent[0][0] == 3011
+    assert sent[0][1].forward == pytest.approx(0.4)
+    assert sent[0][1].turn == pytest.approx(-0.2)
+    assert sent[1][0] == 3011
+    assert sent[1][1].forward == 0.0
+    assert sent[1][1].turn == 0.0
+    assert sent[2][0] == 3011
+    assert sent[2][1].forward == 0.0
+    assert sent[2][1].turn == 0.0

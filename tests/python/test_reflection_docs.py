@@ -13,8 +13,7 @@ def test_protocol_documents_nested_struct_formats():
     assert "| `kind` | `uint8_t` | `int` | 1 | 0 |  |" in protocol[disturbance:joy_segments]
     assert "| `force_n_end` | `double` | `float` | 8 | 40 |  |" in protocol[disturbance:joy_segments]
 
-    pid_override = protocol.index("### `MsgId::PidConfigOverride`")
-    pid_values = protocol.index("#### Sub-struct: `ConfigPidValuesPayload`", pid_override)
+    pid_values = protocol.index("#### Sub-struct: `ConfigPidValuesPayload`")
     assert "| `drive_max_velocity_mps` | `double` | `float` | 8 | 0 |  |" in protocol[pid_values:]
     assert "| `velocity_gain_per_s` | `double` | `float` | 8 | 8 |  |" in protocol[pid_values:]
     assert "| `pitch_gain` | `double` | `float` | 8 | 80 |  |" in protocol[pid_values:]

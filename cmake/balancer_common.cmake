@@ -45,6 +45,8 @@ function(add_balancer_common_target)
   set(main_dir ${CMAKE_SOURCE_DIR}/src/services/main)
   set(balancer_sources
     ${control_dir}/velocity_reference_planner.cpp
+    ${control_dir}/velocity_loop.cpp
+    ${control_dir}/balance_gate.cpp
     ${control_dir}/rate_controller_core.cpp
     ${control_dir}/control_service.cpp
     ${imu_dir}/ism330_iio_reader.cpp
@@ -81,10 +83,6 @@ function(add_balancer_common_target)
   if (BAL_USE_PIGPIO_STUB)
     target_include_directories(balancer_common PUBLIC
       ${CMAKE_SOURCE_DIR}/tests/stubs
-      ${CMAKE_SOURCE_DIR}/PX4-Autopilot/src/lib/rate_control
-      ${CMAKE_SOURCE_DIR}/PX4-Autopilot/src/lib/matrix
-      ${CMAKE_SOURCE_DIR}/PX4-Autopilot/src/lib
-      ${CMAKE_SOURCE_DIR}/PX4-Autopilot/platforms/common/include
       ${CMAKE_SOURCE_DIR}/src/px4_stub/src/modules
       ${CMAKE_SOURCE_DIR}/src/px4_stub
     )

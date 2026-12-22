@@ -56,7 +56,7 @@ The runtime modes share service-level concepts, but they are assembled at differ
 | --- | --- | --- |
 | Hardware | `src/services/main/main.cpp` → `src/services/main/control_app.h` | Raspberry Pi clock, IMU reader, input service, motor runner, and production UDP bridge |
 | SIL | `tests/sil_app.cpp` | Production service/message-bus path and UDP bridge; an external Python client supplies ticks and sensor/command inputs |
-| Direct simulator | `tests/simulator_main.cpp` and `tests/simulator/` | Deterministic time, simulator wrapper, motor/pulse model, plant, scenarios, and artifacts |
+| Direct simulator | `tests/simulator/` | Deterministic engine (`plant/`, `runtime/`, `evaluation/`), `simulator_main.cpp` wrapper, auxiliary runners, and simulator tests (`tests/`) |
 | In-process tests | `tests/*_test.cpp` and simulator support | Direct service and engine fixtures without a standalone runtime boundary |
 
 This is a source map for navigation, not a claim that the modes should be merged. The differences in

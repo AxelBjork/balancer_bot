@@ -5,6 +5,10 @@
 
 namespace {
 
+double nonnegative_finite(double value) {
+  return std::isfinite(value) ? std::max(0.0, value) : 0.0;
+}
+
 double move_toward(double value, double target, double max_delta) {
   if (value < target) return std::min(value + max_delta, target);
   if (value > target) return std::max(value - max_delta, target);
@@ -44,22 +48,18 @@ VelocityReferenceState VelocityReferencePlanner::update(double user_velocity_mps
                                                         double max_acceleration_mps2,
                                                         double max_deceleration_mps2,
                                                         double max_jerk_mps3) {
+  // 1. Sanitize inputs and limits.
   const double finite_user_velocity = std::isfinite(user_velocity_mps) ? user_velocity_mps : 0.0;
-  const double dt = std::isfinite(dt_s) ? std::max(0.0, dt_s) : 0.0;
-  const double acceleration_limit =
-      std::isfinite(max_acceleration_mps2) ? std::max(0.0, max_acceleration_mps2) : 0.0;
-  const double deceleration_limit =
-      std::isfinite(max_deceleration_mps2) ? std::max(0.0, max_deceleration_mps2) : 0.0;
-  const double jerk_limit =
-      std::isfinite(max_jerk_mps3) ? std::max(0.0, max_jerk_mps3) : 0.0;
+  const double dt = nonnegative_finite(dt_s);
+  const double acceleration_limit = nonnegative_finite(max_acceleration_mps2);
+  const double deceleration_limit = nonnegative_finite(max_deceleration_mps2);
+  const double jerk_limit = nonnegative_finite(max_jerk_mps3);
 
   const double old_reference_velocity = state_.reference_velocity_mps;
   double active_target = finite_user_velocity;
 
-  // A sign reversal is explicitly two legs: brake the existing motion to
-  // zero, then accelerate toward the new signed target.  This is why the
-  // deceleration limit is selected by speed magnitude rather than by the
-  // sign of dv.
+  // 2. Split sign reversals into two legs: brake to zero, then accelerate.
+  //    This is why deceleration is selected by speed magnitude, not dv sign.
   if (old_reference_velocity != 0.0 && finite_user_velocity != 0.0 &&
       std::signbit(old_reference_velocity) != std::signbit(finite_user_velocity)) {
     active_target = 0.0;
@@ -76,12 +76,15 @@ VelocityReferenceState VelocityReferencePlanner::update(double user_velocity_mps
     return state_;
   }
 
+  // 3. Select acceleration vs. deceleration limit for this leg.
   const double delta = active_target - old_reference_velocity;
   const bool slowing_down = std::abs(active_target) < std::abs(old_reference_velocity);
   const double limit = slowing_down ? deceleration_limit : acceleration_limit;
   if (!endpoint_continuity_enabled_) {
     return updateLegacy(active_target, dt, limit, jerk_limit);
   }
+
+  // 4. Advance acceleration within jerk and arrival bounds, then integrate velocity.
 
   const double previous = acceleration_command_mps2_;
   double next = signed_limit(limit, delta);

@@ -15,10 +15,9 @@
 namespace {
 
 constexpr double kTwoPi = 2.0 * M_PI;
-constexpr double kCandidateNotch1CenterHz = 26.9;
-constexpr double kCandidateNotch1BandwidthHz = 14.0;
-constexpr double kCandidateNotch2CenterHz = 33.4;
-constexpr double kCandidateNotch2BandwidthHz = 32.0;
+constexpr std::array<Config::GyroNotch, 3> kExpectedNotches{{
+    {26.9, 10.0}, {33.4, 25.0}, {14.0, 4.0},
+}};
 
 double deg2rad(double degrees) {
   return degrees * M_PI / 180.0;
@@ -120,20 +119,15 @@ BiquadResponse evaluate_biquad(const BiquadCoefficients& coefficients,
 }
 
 BiquadResponse evaluate_candidate_rate_chain(double frequency_hz) {
-  const auto lower = evaluate_biquad(
-      notch_coefficients(Config::sampling_hz,
-                         kCandidateNotch1CenterHz,
-                         kCandidateNotch1BandwidthHz),
-      Config::sampling_hz, frequency_hz);
-  const auto upper = evaluate_biquad(
-      notch_coefficients(Config::sampling_hz,
-                         kCandidateNotch2CenterHz,
-                         kCandidateNotch2BandwidthHz),
-      Config::sampling_hz, frequency_hz);
-  return {
-      .transfer = lower.transfer * upper.transfer,
-      .group_delay_ms = lower.group_delay_ms + upper.group_delay_ms,
-  };
+  BiquadResponse chain{.transfer = 1.0};
+  for (const auto& notch : kExpectedNotches) {
+    const auto response = evaluate_biquad(
+        notch_coefficients(Config::sampling_hz, notch.center_hz, notch.bandwidth_hz),
+        Config::sampling_hz, frequency_hz);
+    chain.transfer *= response.transfer;
+    chain.group_delay_ms += response.group_delay_ms;
+  }
+  return chain;
 }
 
 double gain_db(const BiquadResponse& response) {
@@ -488,12 +482,11 @@ TEST(ImuPitchEstimatorTest, ProductionDefaultLeavesLeverArmCorrectionDisabled) {
   EXPECT_DOUBLE_EQ(settings.attitude_correction_hz, 0.5);
   EXPECT_NEAR(rad2deg(settings.gravity_innovation_limit_rad), 2.5, 1e-12);
   ASSERT_FALSE(settings.lever_arm_correction_enabled);
-  EXPECT_DOUBLE_EQ(settings.gyro_notches[0].center_hz, kCandidateNotch1CenterHz);
-  EXPECT_DOUBLE_EQ(settings.gyro_notches[0].bandwidth_hz,
-                   kCandidateNotch1BandwidthHz);
-  EXPECT_DOUBLE_EQ(settings.gyro_notches[1].center_hz, kCandidateNotch2CenterHz);
-  EXPECT_DOUBLE_EQ(settings.gyro_notches[1].bandwidth_hz,
-                   kCandidateNotch2BandwidthHz);
+  ASSERT_EQ(settings.gyro_notches.size(), kExpectedNotches.size());
+  for (size_t i = 0; i < kExpectedNotches.size(); ++i) {
+    EXPECT_DOUBLE_EQ(settings.gyro_notches[i].center_hz, kExpectedNotches[i].center_hz);
+    EXPECT_DOUBLE_EQ(settings.gyro_notches[i].bandwidth_hz, kExpectedNotches[i].bandwidth_hz);
+  }
   EXPECT_DOUBLE_EQ(Config::imu_gyro_lpf1_bandwidth_hz, 140.0);
   EXPECT_EQ(Config::imu_gyro_lpf1_ftype, 0b010);
   ImuPitchEstimator estimator;
@@ -518,7 +511,7 @@ TEST(ImuPitchEstimatorTest, ProductionNotchSuppressesLockedHardwareBand) {
   ImuPitchEstimator notched(settings);
 
   auto unnotched_settings = settings;
-  unnotched_settings.gyro_notches = {{{0.0, 0.0}, {0.0, 0.0}}};
+  unnotched_settings.gyro_notches = {};
   ImuPitchEstimator unnotched(unnotched_settings);
 
   for (const auto& notch : settings.gyro_notches) {
@@ -571,7 +564,7 @@ TEST(ImuPitchEstimatorTest, GravityPathMatchesCompositeResponseAndDelay) {
 
 TEST(ImuPitchEstimatorTest, GyroRatePathUsesOnlyConfiguredNotches) {
   auto unnotched_settings = ImuPitchEstimator::Settings::production();
-  unnotched_settings.gyro_notches = {{{0.0, 0.0}, {0.0, 0.0}}};
+  unnotched_settings.gyro_notches = {};
 
   for (const double frequency_hz : {5.0, 100.0}) {
     ImuPitchEstimator notched;
@@ -601,9 +594,9 @@ TEST(ImuPitchEstimatorTest, RateFilterAnalyticalResponseUsesImplemented833HzCoef
     double candidate_group_delay_ms;
   };
   constexpr std::array<ExpectedResponse, 3> expected{{
-      {2.0, -0.021317, -5.566718, 7.785423},
-      {5.0, -0.138122, -14.175602, 8.223412},
-      {10.0, -0.633973, -30.349994, 10.004557},
+      {2.0, -0.019817, -6.583321, 9.321865},
+      {5.0, -0.139038, -17.377743, 10.982566},
+      {10.0, -1.066278, -45.705289, 25.166833},
   }};
 
   for (const auto& item : expected) {
@@ -627,7 +620,10 @@ TEST(ImuPitchEstimatorTest, RateFilterAnalyticalResponseUsesImplemented833HzCoef
   }
 }
 
-TEST(ImuPitchEstimatorTest, DualNotchPathSuppressesMeasuredModes) {
+TEST(ImuPitchEstimatorTest, NotchPathSuppressesMeasuredModes) {
+  for (const double frequency_hz : {13.0, 15.0}) {
+    EXPECT_LT(gain_db(evaluate_candidate_rate_chain(frequency_hz)), -7.0) << frequency_hz;
+  }
   for (const double frequency_hz : {25.9, 27.9, 32.4, 34.4}) {
     EXPECT_LT(gain_db(evaluate_candidate_rate_chain(frequency_hz)), -15.0)
         << frequency_hz;
@@ -654,7 +650,7 @@ TEST(ImuPitchEstimatorTest, DerivativePathIsFiniteAndRejectsHighFrequency) {
 
 TEST(ImuPitchEstimatorTest, ConfiguredNotchSuppressesItsCenterFrequency) {
   auto settings = ImuPitchEstimator::Settings::production();
-  settings.gyro_notches = {{{80.0, 20.0}, {0.0, 0.0}}};
+  settings.gyro_notches = {{{80.0, 20.0}}};
   ImuPitchEstimator notched(settings);
   ImuPitchEstimator unnotched;
 

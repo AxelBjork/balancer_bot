@@ -142,33 +142,35 @@ if (BUILD_TESTS)
 
   set(TEST_DIR ${CMAKE_SOURCE_DIR}/tests)
   add_library(balancer_sim_support STATIC
-    ${TEST_DIR}/simulator/balancer_simulator.cpp
-    ${TEST_DIR}/simulator/stepper_phase_actuator.cpp
-    ${TEST_DIR}/simulator/simulator_scheduler.cpp
-    ${TEST_DIR}/simulator/simulator_engine.cpp
-    ${TEST_DIR}/simulator/simulator_runner.cpp
-    ${TEST_DIR}/simulator/simulator_timeline.cpp
-    ${TEST_DIR}/simulator/tuner_support.cpp
+    ${TEST_DIR}/simulator/plant/balancer_simulator.cpp
+    ${TEST_DIR}/simulator/plant/stepper_electrical_step.cpp
+    ${TEST_DIR}/simulator/plant/stepper_phase_actuator.cpp
+    ${TEST_DIR}/simulator/runtime/simulator_scheduler.cpp
+    ${TEST_DIR}/simulator/runtime/simulator_engine.cpp
+    ${TEST_DIR}/simulator/runtime/simulator_timeline.cpp
+    ${TEST_DIR}/simulator/evaluation/simulator_runner.cpp
+    ${TEST_DIR}/simulator/evaluation/simulator_scenarios.cpp
+    ${TEST_DIR}/simulator/evaluation/tuner_support.cpp
+    ${TEST_DIR}/simulator/evaluation/tuner_ranking.cpp
   )
   target_link_libraries(balancer_sim_support PRIVATE balancer_common)
   target_include_directories(balancer_sim_support PUBLIC
     ${TEST_DIR}
-    ${TEST_DIR}/simulator
   )
   enable_project_warnings(balancer_sim_support)
 
   # 2) motor_controller_test (existing)
   add_executable(balancer_tests
-    ${TEST_DIR}/motor_runner_test.cpp
-    ${TEST_DIR}/control_loop_test.cpp
-    ${TEST_DIR}/simulator_runner_test.cpp
-    ${TEST_DIR}/simulator_scheduler_test.cpp
-    ${TEST_DIR}/stepper_phase_actuator_test.cpp
-    ${TEST_DIR}/time_service_test.cpp
-    ${TEST_DIR}/udp_bridge_test.cpp
-    ${TEST_DIR}/simulator_tx_queue_test.cpp
-    ${TEST_DIR}/runtime_correctness_test.cpp
-    ${TEST_DIR}/latency_test.cpp
+    ${TEST_DIR}/unit/motor_runner_test.cpp
+    ${TEST_DIR}/unit/control_loop_test.cpp
+    ${TEST_DIR}/unit/time_service_test.cpp
+    ${TEST_DIR}/unit/udp_bridge_test.cpp
+    ${TEST_DIR}/unit/runtime_correctness_test.cpp
+    ${TEST_DIR}/unit/latency_test.cpp
+    ${TEST_DIR}/simulator/tests/simulator_runner_test.cpp
+    ${TEST_DIR}/simulator/tests/simulator_scheduler_test.cpp
+    ${TEST_DIR}/simulator/tests/stepper_phase_actuator_test.cpp
+    ${TEST_DIR}/simulator/tests/simulator_tx_queue_test.cpp
     ${TEST_DIR}/stubs/pigpiod_stub.cpp
   )
 
@@ -189,7 +191,7 @@ if (BUILD_TESTS)
 
   # 4) balancer_simulator (standalone sim)
   add_executable(balancer_simulator
-    ${TEST_DIR}/simulator_main.cpp
+    ${TEST_DIR}/simulator/simulator_main.cpp
     ${TEST_DIR}/stubs/pigpiod_stub.cpp
   )
   target_compile_definitions(balancer_simulator PRIVATE
@@ -198,19 +200,19 @@ if (BUILD_TESTS)
   target_link_libraries(balancer_simulator PRIVATE balancer_common balancer_sim_support)
 
   add_executable(balancer_benchmark
-    ${TEST_DIR}/simulator_benchmark_main.cpp
+    ${TEST_DIR}/simulator/simulator_benchmark_main.cpp
     ${TEST_DIR}/stubs/pigpiod_stub.cpp
   )
   target_link_libraries(balancer_benchmark PRIVATE balancer_common balancer_sim_support)
   add_dependencies(balancer_simulator balancer_benchmark)
 
   add_executable(balancer_plant_audit
-    ${TEST_DIR}/plant_audit_main.cpp
+    ${TEST_DIR}/simulator/plant_audit_main.cpp
   )
   target_link_libraries(balancer_plant_audit PRIVATE balancer_common balancer_sim_support)
 
   add_executable(balancer_outer_loop_ab
-    ${TEST_DIR}/simulator_outer_loop_ab_main.cpp
+    ${TEST_DIR}/simulator/simulator_outer_loop_ab_main.cpp
     ${TEST_DIR}/stubs/pigpiod_stub.cpp
   )
   target_link_libraries(balancer_outer_loop_ab PRIVATE
@@ -218,7 +220,7 @@ if (BUILD_TESTS)
   )
 
   add_executable(balancer_simulator_tuner
-    ${TEST_DIR}/simulator_tuner_main.cpp
+    ${TEST_DIR}/simulator/simulator_tuner_main.cpp
     ${TEST_DIR}/stubs/pigpiod_stub.cpp
   )
   target_link_libraries(balancer_simulator_tuner PRIVATE balancer_common balancer_sim_support)

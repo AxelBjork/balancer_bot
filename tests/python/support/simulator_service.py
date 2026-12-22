@@ -3,8 +3,7 @@ from __future__ import annotations
 import json
 import struct
 import time
-from dataclasses import dataclass, fields
-from functools import lru_cache
+from dataclasses import dataclass
 from pathlib import Path
 
 from generated_balancer import (
@@ -18,6 +17,7 @@ from generated_balancer import (
 )
 
 from tests.python.support.run_artifacts import RunRecorder
+from tools.telemetry_projection import flat_telemetry_projection
 
 PHYSICS_SIMPLIFIED = 0
 PHYSICS_REALISTIC = 1
@@ -48,7 +48,7 @@ DISTURBANCE_RAMP = 1
 DISTURBANCE_HOLD_BIAS = 2
 
 _TELEMETRY_RUN_ID_OFFSET = 0
-_TELEMETRY_PLANT_PITCH_OFFSET = SystemTelemetryPayload.WIRE_SIZE + struct.calcsize("<I")
+_TELEMETRY_PLANT_PITCH_OFFSET = SystemTelemetryPayload.WIRE_SIZE + struct.calcsize("<I4x")
 
 
 def _inspect_telemetry_header(payload: bytes) -> tuple[int, float]:
@@ -60,7 +60,7 @@ def _inspect_telemetry_header(payload: bytes) -> tuple[int, float]:
         )
     (run_id,) = struct.unpack_from("<I", payload, _TELEMETRY_RUN_ID_OFFSET)
     (plant_pitch_deg,) = struct.unpack_from(
-        "<f", payload, _TELEMETRY_PLANT_PITCH_OFFSET
+        "<d", payload, _TELEMETRY_PLANT_PITCH_OFFSET
     )
     return run_id, plant_pitch_deg
 
@@ -81,10 +81,7 @@ class RunScenarioResult:
         yield self.done
 
 
-@lru_cache(maxsize=None)
-def _dataclass_fields(value_type):
-    """Cache reflection metadata for the high-rate simulator telemetry path."""
-    return fields(value_type)
+_SIMULATOR_TELEMETRY_PROJECTION = flat_telemetry_projection(SimulatorTelemetryPayload)
 
 _PHYSICS_DEFAULTS = {
     PHYSICS_SIMPLIFIED: {
@@ -623,18 +620,7 @@ def run_scenario_live(
     for telemetry in received_telemetry:
         # Keep simulator artifacts flat while the wire API remains a single,
         # nested simulator frame.
-        row = {
-            field.name: getattr(telemetry.system, field.name)
-            for field in _dataclass_fields(type(telemetry.system))
-        }
-        row.update(
-            {
-                field.name: getattr(telemetry, field.name)
-                for field in _dataclass_fields(type(telemetry))
-                if field.name != "system"
-            }
-        )
-        recorder.record_step(row)
+        recorder.record_step(_SIMULATOR_TELEMETRY_PROJECTION.row_dict(telemetry))
 
     # Live pytest scenarios consume the CSV/JSON artifacts and summary metrics;
     # rendering Matplotlib SVGs for every run is intentionally opt-in because

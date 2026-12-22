@@ -62,7 +62,6 @@ lcov --remove "${BUILD_DIR}/scenario_merged.info" \
   '*/_deps/*' \
   '/usr/*' \
   '*/tests/*' \
-  '*/tests/*' \
   --output-file "${BUILD_DIR}/scenario_src.info"
 
 genhtml "${BUILD_DIR}/scenario_src.info" --output-directory "${HTML_DIR}"

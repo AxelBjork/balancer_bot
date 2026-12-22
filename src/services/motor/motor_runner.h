@@ -6,26 +6,18 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <mutex>
 #include <vector>
 
 #include <pigpiod_if2.h>
 
+#include "messages/balancer_msgs.h"
 #include "messages/types.h"
 #include "services/main/config.h"
 #include "services/motor/stepper.h"
 
-struct MotorFeedbackSample {
-  double left_slewed_sps{0.0};
-  double right_slewed_sps{0.0};
-  double measured_avg_sps{0.0};
-  double update_dt_ms{0.0};
-  double feedback_age_ms{0.0};
-  int64_t left_actual_steps{0};
-  int64_t right_actual_steps{0};
-  uint32_t actuator_saturation_flags{0};
-  bool actuator_fault{false};
-};
+using MotorFeedbackSample = ipc::MotorFeedbackPayload;
 
 struct ScheduledStepPosition {
   double left_steps{0.0};
@@ -76,6 +68,15 @@ class DualWave final : public WaveFrameBackend {
   static constexpr unsigned kMinPulse = kMinPulseUs;
   static constexpr unsigned kMaxN =
       (kMaxScheduledHz * kFrameUs + 999999u) / 1000000u;
+  // Reserve up to 3 fixed-size pigpio wave slots allocated on demand
+  // (3 * 33% = 99% of CB/OOL pools; pigpiod_if2 single-percent call leaves TOOL=0)
+  // so deleted frames of varying step counts reuse slots without DMA CB
+  // fragmentation. MotorRunner keeps 2 live IDs; the 3rd slot holds the most
+  // recently retired frame for one extra frame before wave_delete so immediate
+  // slot reuse cannot overwrite an in-flight DMA wave. Each slot holds ~7,865
+  // CBs under the standard 23,836-CB pool (~6x the 1,282-CB worst-case
+  // non-overlapping 64 kSPS frame).
+  static constexpr int kWavePadPercent = 33;
 
   DualWave(int pi, unsigned step_left, unsigned step_right)
       : pi_(pi), step_left_(step_left), step_right_(step_right) {
@@ -93,19 +94,34 @@ class DualWave final : public WaveFrameBackend {
         mergeEdges(edges_left_, left_edges, edges_right_, right_edges, edges_);
     const unsigned pulse_count = buildFramePulses(edges_, edge_count, pulses_);
 
-    if (wave_add_new(pi_) < 0 || wave_add_generic(pi_, pulse_count, pulses_) < 0) {
+    int rc = wave_add_new(pi_);
+    if (rc < 0) {
+      logQueueFailure("wave_add_new", rc, left_pulses, right_pulses, edge_count, pulse_count,
+                      synchronous);
       return -1;
     }
-    const int frame_id = wave_create(pi_);
+    rc = wave_add_generic(pi_, pulse_count, pulses_);
+    if (rc < 0) {
+      logQueueFailure("wave_add_generic", rc, left_pulses, right_pulses, edge_count, pulse_count,
+                      synchronous);
+      return -1;
+    }
+    const int frame_id = wave_create_and_pad(pi_, kWavePadPercent);
     if (frame_id < 0) {
+      logQueueFailure("wave_create_and_pad", frame_id, left_pulses, right_pulses, edge_count,
+                      pulse_count, synchronous);
       return -1;
     }
 
     const unsigned mode = synchronous ? PI_WAVE_MODE_ONE_SHOT_SYNC : PI_WAVE_MODE_ONE_SHOT;
-    if (wave_send_using_mode(pi_, static_cast<unsigned>(frame_id), mode) < 0) {
+    rc = wave_send_using_mode(pi_, static_cast<unsigned>(frame_id), mode);
+    if (rc < 0) {
+      logQueueFailure("wave_send_using_mode", rc, left_pulses, right_pulses, edge_count,
+                      pulse_count, synchronous);
       wave_delete(pi_, frame_id);
       return -1;
     }
+    pool_cleared_ = false;
     return frame_id;
   }
 
@@ -114,11 +130,22 @@ class DualWave final : public WaveFrameBackend {
       return;
     }
     std::lock_guard<std::mutex> lock(mu_);
-    wave_delete(pi_, frame_id);
+    // Hold the just-retired wave for one extra frame so exact-size slot reuse
+    // cannot overwrite a wave that pigpiod DMA has not finished emitting.
+    // Ignore stale IDs handed back after stop()/wave_clear() already wiped them.
+    if (pool_cleared_ || frame_id == deferred_delete_id_) {
+      return;
+    }
+    if (deferred_delete_id_ >= 0) {
+      wave_delete(pi_, deferred_delete_id_);
+    }
+    deferred_delete_id_ = frame_id;
   }
 
   void stop() override {
     std::lock_guard<std::mutex> lock(mu_);
+    deferred_delete_id_ = -1;
+    pool_cleared_ = true;
     wave_tx_stop(pi_);
     wave_clear(pi_);
   }
@@ -129,6 +156,17 @@ class DualWave final : public WaveFrameBackend {
     uint32_t on_mask;
     uint32_t off_mask;
   };
+
+  static void logQueueFailure(const char* op, int rc, unsigned left_pulses,
+                              unsigned right_pulses, unsigned edge_count, unsigned pulse_count,
+                              bool synchronous) {
+    std::fprintf(stderr,
+                 "DualWave::queueFrame failed: op=%s rc=%d pad_pct=%d left_pulses=%u "
+                 "right_pulses=%u edges=%u gpio_pulses=%u sync=%d\n",
+                 op, rc, kWavePadPercent, left_pulses, right_pulses, edge_count, pulse_count,
+                 synchronous ? 1 : 0);
+    std::fflush(stderr);
+  }
 
   static uint32_t bit(unsigned gpio) {
     return 1u << gpio;
@@ -208,6 +246,8 @@ class DualWave final : public WaveFrameBackend {
   unsigned step_left_;
   unsigned step_right_;
   std::mutex mu_;
+  int deferred_delete_id_{-1};
+  bool pool_cleared_{true};
 
   static constexpr unsigned kMaxEdgesPerChannel = 2u * kMaxN;
   static constexpr unsigned kMaxMergedEdges = 2u * kMaxEdgesPerChannel;
@@ -296,52 +336,16 @@ class MotorRunner {
 
   void stop() {
     std::lock_guard<std::mutex> lock(mu_);
-    backend_.stop();
-    frame_count_ = 0;
-    next_frame_start_us_ = 0;
-    last_command_left_sps_ = 0.0;
-    last_command_right_sps_ = 0.0;
-    left_state_.magnitude_sps = 0.0;
-    right_state_.magnitude_sps = 0.0;
-    clearReversalQualification(left_state_);
-    clearReversalQualification(right_state_);
-    left_state_.burst_credit_sps = burst_credit_capacity_sps_;
-    right_state_.burst_credit_sps = burst_credit_capacity_sps_;
-    phase_left_ = 0.0;
-    phase_right_ = 0.0;
-    measured_avg_sps_ = 0.0;
-    actuator_saturation_flags_ = ActuatorSaturationNone;
-    velocity_history_count_ = 0;
-    velocity_history_head_ = 0;
-    have_last_call_time_ = false;
-    actuator_fault_ = false;
+    resetQueuedStateLocked();
   }
 
   // Simulator-only transient reset. Step counters remain physical history;
   // queued pulses, slew phase, and velocity-estimator history do not.
   void resetTransientStateForSimulation() {
     std::lock_guard<std::mutex> lock(mu_);
-    backend_.stop();
-    frame_count_ = 0;
-    next_frame_start_us_ = 0;
-    last_command_left_sps_ = 0.0;
-    last_command_right_sps_ = 0.0;
-    left_state_.magnitude_sps = 0.0;
-    right_state_.magnitude_sps = 0.0;
-    clearReversalQualification(left_state_);
-    clearReversalQualification(right_state_);
-    left_state_.burst_credit_sps = burst_credit_capacity_sps_;
-    right_state_.burst_credit_sps = burst_credit_capacity_sps_;
-    phase_left_ = 0.0;
-    phase_right_ = 0.0;
-    measured_avg_sps_ = 0.0;
-    actuator_saturation_flags_ = ActuatorSaturationNone;
-    velocity_history_count_ = 0;
-    velocity_history_head_ = 0;
-    have_last_call_time_ = false;
+    resetQueuedStateLocked();
     last_completed_frame_us_ = 0;
     last_update_dt_s_ = 0.0;
-    actuator_fault_ = false;
     target_left_sps_.store(0.0, std::memory_order_relaxed);
     target_right_sps_.store(0.0, std::memory_order_relaxed);
   }
@@ -536,6 +540,28 @@ class MotorRunner {
     return std::min(static_cast<double>(pulses), std::floor(slots + 0.5));
   }
 
+  void resetQueuedStateLocked() {
+    backend_.stop();
+    frame_count_ = 0;
+    next_frame_start_us_ = 0;
+    last_command_left_sps_ = 0.0;
+    last_command_right_sps_ = 0.0;
+    left_state_.magnitude_sps = 0.0;
+    right_state_.magnitude_sps = 0.0;
+    clearReversalQualification(left_state_);
+    clearReversalQualification(right_state_);
+    left_state_.burst_credit_sps = burst_credit_capacity_sps_;
+    right_state_.burst_credit_sps = burst_credit_capacity_sps_;
+    phase_left_ = 0.0;
+    phase_right_ = 0.0;
+    measured_avg_sps_ = 0.0;
+    actuator_saturation_flags_ = ActuatorSaturationNone;
+    velocity_history_count_ = 0;
+    velocity_history_head_ = 0;
+    have_last_call_time_ = false;
+    actuator_fault_ = false;
+  }
+
   static void clearReversalQualification(ChannelState& state) {
     state.opposite_samples = 0;
     state.opposite_credit_steps = 0.0;
@@ -614,11 +640,9 @@ class MotorRunner {
       state.magnitude_sps = std::max(0.0, state.magnitude_sps - max_delta_sps);
       if (state.magnitude_sps <= kCommandZeroEpsilonSps) {
         state.magnitude_sps = 0.0;
-        // Qualification starts only after the braking sample has reached zero.
-        clearReversalQualification(state);
-      } else {
-        clearReversalQualification(state);
       }
+      // Qualification starts only after the braking sample has reached zero.
+      clearReversalQualification(state);
       return update;
     }
 
@@ -776,6 +800,14 @@ class MotorRunner {
       frame.backend_id = backend_.queueFrame(frame.left_pulses, frame.right_pulses,
                                              frame_count_ > 0);
       if (frame.backend_id < 0) {
+        std::fprintf(stderr,
+                     "MotorRunner actuator fault latched: now_us=%llu frame_count=%zu "
+                     "left_sps=%.1f right_sps=%.1f left_pulses=%u right_pulses=%u\n",
+                     static_cast<unsigned long long>(now_us), frame_count_,
+                     frame.left_magnitude_sps * frame.left_direction,
+                     frame.right_magnitude_sps * frame.right_direction,
+                     frame.left_pulses, frame.right_pulses);
+        std::fflush(stderr);
         actuator_fault_ = true;
         backend_.stop();
         accountEmittedAndClearLocked(now_us);

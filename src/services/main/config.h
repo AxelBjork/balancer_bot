@@ -1,6 +1,22 @@
 #pragma once
+#include <array>
 #include <atomic>
 #include <cmath>
+#include <numbers>
+
+namespace units {
+
+inline constexpr double kPi = std::numbers::pi;
+
+constexpr double deg_to_rad(double deg) {
+  return deg * kPi / 180.0;
+}
+
+constexpr double rad_to_deg(double rad) {
+  return rad * 180.0 / kPi;
+}
+
+}  // namespace units
 
 struct AxisCfg {
   int x = 0, y = 1, z = 2;
@@ -22,7 +38,7 @@ struct Config {
   static constexpr double steps_per_rev =
       static_cast<double>(commanded_steps_per_rev);
   static constexpr double meters_per_step =
-      2.0 * M_PI * wheel_radius_m / steps_per_rev;
+      2.0 * units::kPi * wheel_radius_m / steps_per_rev;
   // Internal pulse scheduler ceiling. The controller's balance_max_sps
   // allocation and the electrical synchronization limit are separate.
   static constexpr double max_step_rate_sps = 64000.0;
@@ -41,16 +57,21 @@ struct Config {
   static constexpr double imu_accel_lpf_hz = 15.0;
   static constexpr double imu_gyro_lpf1_bandwidth_hz = 140.0;
   static constexpr int imu_gyro_lpf1_ftype = 0b010;
-  // Fixed hardware-mode rejection. These are compiled production constants,
-  // not PID-file or runtime estimator parameters.
-  static constexpr double imu_gyro_notch_1_center_hz = 26.9;
-  static constexpr double imu_gyro_notch_1_bandwidth_hz = 14.0;
-  static constexpr double imu_gyro_notch_2_center_hz = 33.4;
-  static constexpr double imu_gyro_notch_2_bandwidth_hz = 32.0;
+  // Narrow the structural notches to keep the 5 Hz phase delay below 10 ms
+  // with the added rejection of the 14 Hz band observed during translation.
+  struct GyroNotch {
+    double center_hz;
+    double bandwidth_hz;
+  };
+  static constexpr std::array<GyroNotch, 3> imu_gyro_notches{{
+      {26.9, 10.0},
+      {33.4, 25.0},
+      {14.0, 4.0},
+  }};
   static constexpr double imu_gyro_derivative_lpf_hz = 10.0;
   // Gravity anchors DC pitch while the gyro carries short-term motion.
   static constexpr double imu_attitude_correction_hz = 0.5;
-  static constexpr double imu_gravity_innovation_limit_rad = 2.5 * M_PI / 180.0;
+  static constexpr double imu_gravity_innovation_limit_rad = units::deg_to_rad(2.5);
   static constexpr double imu_max_sample_gap_periods = 4.0;
   static constexpr double imu_height_m = 0.070;
   static constexpr bool imu_lever_arm_correction_enabled = false;
@@ -87,7 +108,7 @@ struct Config {
   // Motion authority is deliberately separate from fall protection.
   static constexpr double max_motion_pitch_setpoint_deg = 45.0;
   static constexpr double max_tilt_deg = 25.0;
-  static constexpr double max_tilt_rad = max_tilt_deg * (M_PI / 180.0);
+  static constexpr double max_tilt_rad = units::deg_to_rad(max_tilt_deg);
   // Explicit no-command fallover shutdown boundary. Motion setpoint and
   // fallover protection are intentionally separate safety concepts.
   static constexpr double fallover_shutdown_deg = 40.0;
@@ -119,18 +140,19 @@ static_assert(Config::imu_accel_lpf_hz > 0.0 &&
 static_assert(Config::imu_gyro_lpf1_bandwidth_hz > 0.0 &&
               Config::imu_gyro_lpf1_bandwidth_hz < Config::sampling_hz / 2.0);
 static_assert(Config::imu_gyro_lpf1_ftype == 0b010);
-static_assert(Config::imu_gyro_notch_1_center_hz > 0.0 &&
-              Config::imu_gyro_notch_1_center_hz < Config::sampling_hz / 2.0 &&
-              Config::imu_gyro_notch_1_bandwidth_hz > 0.0);
-static_assert(Config::imu_gyro_notch_2_center_hz > 0.0 &&
-              Config::imu_gyro_notch_2_center_hz < Config::sampling_hz / 2.0 &&
-              Config::imu_gyro_notch_2_bandwidth_hz > 0.0);
+static_assert([] {
+  for (const auto& notch : Config::imu_gyro_notches) {
+    if (!(notch.center_hz > 0.0 && notch.center_hz < Config::sampling_hz / 2.0 &&
+          notch.bandwidth_hz > 0.0)) return false;
+  }
+  return true;
+}());
 static_assert(Config::imu_gyro_derivative_lpf_hz > 0.0 &&
               Config::imu_gyro_derivative_lpf_hz < Config::sampling_hz / 2.0);
 static_assert(Config::imu_attitude_correction_hz > 0.0 &&
               Config::imu_attitude_correction_hz < Config::sampling_hz / 2.0);
 static_assert(Config::imu_gravity_innovation_limit_rad > 0.0 &&
-              Config::imu_gravity_innovation_limit_rad < M_PI);
+              Config::imu_gravity_innovation_limit_rad < units::kPi);
 static_assert(Config::imu_max_sample_gap_periods > 1.0);
 static_assert(Config::imu_height_m >= 0.0);
 static_assert(Config::imu_specific_force_min_mps2 > 0.0);

@@ -16,17 +16,17 @@
 #include "services/main/config.h"
 #include "services/motor/motor_service.h"
 #include "services/time/time_service.h"
-#include "simulator/simulator_scheduler.h"
-#include "simulator/simulator_runner.h"
-#include "simulator/simulator_timeline.h"
+#include "simulator/runtime/simulator_scheduler.h"
+#include "simulator/evaluation/simulator_runner.h"
+#include "simulator/runtime/simulator_timeline.h"
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
 constexpr double kControlDtS = 1.0 / Config::control_hz;
 constexpr double kImuPeriodUs = 1e6 / Config::sampling_hz;
 constexpr double kAccelQuantum = 0.000598205;
-constexpr double kGyroQuantum = 0.000152716;
+// Match ISM330 +/-500 deg/s nominal scale (exact st_lsm6dsx entry).
+constexpr double kGyroQuantum = 0.000305432;
 
 struct DisturbanceValue {
   double force_n{0.0};
@@ -86,7 +86,7 @@ ipc::JoystickCommandPayload joystickAt(const SimulatorInputs& inputs, double tim
 }
 
 double rawPitchDeg(const std::array<double, 3>& acc) {
-  return std::atan2(-acc[0], -acc[2]) * 180.0 / kPi;
+  return units::rad_to_deg(std::atan2(-acc[0], -acc[2]));
 }
 
 class SimulationWaveBackend final : public WaveFrameBackend {
@@ -273,7 +273,8 @@ struct EnginePipeline {
                                   static_cast<float>(Config::imu_gyro_lpf1_bandwidth_hz));
     }
     if (std::abs(scenario.imu.initial_fused_pitch_deg) > 1e-12) {
-      services.imu.setInitialPitchForSimulation(scenario.imu.initial_fused_pitch_deg * M_PI / 180.0);
+      services.imu.setInitialPitchForSimulation(
+          units::deg_to_rad(scenario.imu.initial_fused_pitch_deg));
     }
     // Seed the production observer at the physical zero-time wheel position.
     // Initial chassis velocity is then represented by the first subsequent
@@ -371,18 +372,22 @@ struct SimulatedImu {
     }
 
     auto raw = simulator.make_raw_imu_payload(base_timestamp_us);
+    const double time_s = static_cast<double>(base_timestamp_us) / 1e6;
+    for (const auto& tone : config.pitch_tones) {
+      if (time_s < tone.start_s || time_s >= tone.end_s) continue;
+      const double elapsed = time_s - tone.start_s;
+      const double edge = std::min(elapsed, tone.end_s - time_s);
+      const double gain = edge < tone.fade_s
+                              ? 0.5 * (1.0 - std::cos(units::kPi * edge / tone.fade_s))
+                              : 1.0;
+      raw.gyr[1] += gain * tone.amplitude_rad_s *
+                    std::sin(2.0 * units::kPi * tone.frequency_hz * elapsed + tone.phase_rad);
+    }
     for (size_t axis = 0; axis < 3; ++axis) {
       raw.acc[axis] += config.accel_bias_mps2[axis];
       raw.gyr[axis] += config.gyro_bias_rad_s[axis];
       if (config.accel_noise_std_mps2 > 0.0) raw.acc[axis] += accel_noise(rng);
       if (config.gyro_noise_std_rad_s > 0.0) raw.gyr[axis] += gyro_noise(rng);
-      if (axis == 1 && config.gyro_pitch_disturbance_frequency_hz > 0.0 &&
-          config.gyro_pitch_disturbance_amplitude_rad_s != 0.0) {
-        const double time_s = static_cast<double>(base_timestamp_us) / 1e6;
-        raw.gyr[axis] += config.gyro_pitch_disturbance_amplitude_rad_s *
-                         std::sin(2.0 * M_PI * config.gyro_pitch_disturbance_frequency_hz *
-                                  time_s);
-      }
       raw.acc[axis] = std::round(raw.acc[axis] / kAccelQuantum) * kAccelQuantum;
       raw.gyr[axis] = std::round(raw.gyr[axis] / kGyroQuantum) * kGyroQuantum;
     }
@@ -520,18 +525,24 @@ struct SimulatorEngine::Impl {
 
       scheduler.pop_events_at(scheduler.current_time_us(), events_at_time);
       for (const auto& event : events_at_time) {
-        if (event.kind == SimulatorEventKind::Step) {
-          emitted.left_steps += event.left_step_delta;
-          emitted.right_steps += event.right_step_delta;
-          apply_position();
-        } else if (event.kind == SimulatorEventKind::Scenario) {
-          setDisturbance(static_cast<double>(scheduler.current_time_us()) / 1e6);
-        } else if (event.kind == SimulatorEventKind::BraceRest) {
-          simulator.place_on_brace_for_test(event.scalar);
-        } else if (event.kind == SimulatorEventKind::ImuSample) {
-          const uint64_t timestamp_us = scheduler.current_time_us();
-          imu.sample(timestamp_us, simulator);
-          imu.publish(timestamp_us, pipeline.bus);
+        switch (event.kind) {
+          case SimulatorEventKind::Step:
+            emitted.left_steps += event.left_step_delta;
+            emitted.right_steps += event.right_step_delta;
+            apply_position();
+            break;
+          case SimulatorEventKind::Scenario:
+            setDisturbance(static_cast<double>(scheduler.current_time_us()) / 1e6);
+            break;
+          case SimulatorEventKind::BraceRest:
+            simulator.place_on_brace_for_test(event.scalar);
+            break;
+          case SimulatorEventKind::ImuSample: {
+            const uint64_t timestamp_us = scheduler.current_time_us();
+            imu.sample(timestamp_us, simulator);
+            imu.publish(timestamp_us, pipeline.bus);
+            break;
+          }
         }
       }
     }
@@ -582,47 +593,54 @@ struct SimulatorEngine::Impl {
 
   SimulatorTimelineRow timelineRow(const ipc::JoystickCommandPayload& joystick) const {
     const auto& observer = pipeline.services.observer;
+    const auto& state = simulator.state();
+    const auto& plant = simulator.config();
     SimulatorTimelineRow row{};
     row.sim_time_s = static_cast<double>(pipeline.services.time.current_time_us()) / 1e6;
-    record_plant(row, simulator);
-    const auto& plant = simulator.config();
-    row.brace_enabled = plant.brace.enabled ? 1.0 : 0.0;
-    row.brace_pitch_deg = plant.brace.pitch_deg;
-    row.recovery_command_active = std::abs(joystick.forward) > Config::deadzone ? 1.0 : 0.0;
     row.seed = imu.config.noise_seed;
-    row.total_mass_scale = plant.mass_scale.total_mass;
-    row.pitch_inertia_scale = plant.mass_scale.pitch_inertia;
     row.imu_timestamp_us = imu.latest_raw.timestamp_us;
-    row.raw_acc_pitch_deg = rawPitchDeg(imu.latest_raw.acc);
-    row.gyro_pitch_rate_dps = imu.latest_raw.gyr[1] * 180.0 / kPi;
-    row.left_sps = observer.targets.left_sps;
-    row.right_sps = observer.targets.right_sps;
+    row.plant = {
+        .pitch_deg = units::rad_to_deg(state.pitch),
+        .pitch_rate_dps = units::rad_to_deg(state.pitch_rate),
+        .position_m = state.position,
+        .velocity_mps = state.velocity,
+    };
+    row.raw_imu = {
+        .acc_pitch_deg = rawPitchDeg(imu.latest_raw.acc),
+        .gyro_pitch_rate_dps = units::rad_to_deg(imu.latest_raw.gyr[1]),
+    };
+    row.fixture = {
+        .brace_pitch_deg = plant.brace.pitch_deg,
+        .recovery_command_active = std::abs(joystick.forward) > Config::deadzone,
+    };
+    apply_motor_targets(row.motors, observer.targets.left_sps, observer.targets.right_sps,
+                        observer.have_feedback);
     row.command_saturated =
-        (std::abs(row.left_sps) >= 0.99 * kMaxSps || std::abs(row.right_sps) >= 0.99 * kMaxSps)
-            ? 1.0
-            : 0.0;
-
+        std::abs(row.motors.left_target_sps) >= 0.99 * kMaxSps ||
+        std::abs(row.motors.right_target_sps) >= 0.99 * kMaxSps;
     if (observer.have_feedback) {
-      row.left_slewed_sps = observer.feedback.left_slewed_sps;
-      row.right_slewed_sps = observer.feedback.right_slewed_sps;
-      row.left_actual_steps = static_cast<double>(observer.feedback.left_actual_steps);
-      row.right_actual_steps = static_cast<double>(observer.feedback.right_actual_steps);
-      row.motor_update_dt_ms = observer.feedback.update_dt_ms;
-      row.motor_feedback_age_ms = observer.feedback.feedback_age_ms;
-      row.actuator_saturation_flags = observer.feedback.actuator_saturation_flags;
+      apply_motor_feedback(row.motors, observer.feedback);
     }
-    row.emitted_step_velocity_sps = pipeline.steps.emitted_sps;
-    row.synthetic_estimator_velocity_sps = pipeline.steps.residual_mps / Config::meters_per_step;
-    row.controller_feedback_velocity_sps = pipeline.steps.controller_sps;
-    if (observer.have_telemetry) record_controller(row, observer.telemetry);
-    row.fallover_inhibited =
-        (row.controller_fault_flags & ControllerFaultFallover) != 0 ? 1.0 : 0.0;
+    row.velocity = {
+        .emitted_step_velocity_sps = pipeline.steps.emitted_sps,
+        .synthetic_estimator_velocity_sps = pipeline.steps.residual_mps / Config::meters_per_step,
+        .controller_feedback_velocity_sps = pipeline.steps.controller_sps,
+    };
+    row.diagnostics = simulator.diagnostics();
+    if (observer.have_telemetry) {
+      row.controller = observer.telemetry;
+      row.command_saturated = observer.telemetry.command_saturated;
+      row.motors.actuator_saturation_flags =
+          observer.telemetry.motors.actuator_saturation_flags;
+    }
     if (pipeline.services.have_simulation_telemetry) {
       const auto& telemetry = pipeline.services.simulation_telemetry;
-      row.velocity_feedback_reference_mps = telemetry.velocity_feedback_reference_mps;
-      row.drive_feedforward_sps = telemetry.drive_feedforward_sps;
-      row.balance_correction_sps = telemetry.balance_correction_sps;
-      row.common_unclamped_sps = telemetry.common_unclamped_sps;
+      row.sim_controller = {
+          .velocity_feedback_reference_mps = telemetry.outer.reference.filtered,
+          .drive_feedforward_sps = telemetry.command.drive_sps,
+          .balance_correction_sps = telemetry.command.feedback.sum(),
+          .common_unclamped_sps = telemetry.command.requested_sps,
+      };
     }
     return row;
   }

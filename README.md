@@ -108,7 +108,7 @@ For a recorded simulator run or a transfer-validation report, follow the command
 - `src/messages/` — the reflected C++ message payload definitions
 - `src/ipc/` — the synchronous message bus and UDP bridge
 - `src/reflection/` — generators for the Python bindings and IPC documentation
-- `tests/simulator/` and `tests/simulator_main.cpp` — the deterministic engine and its service wrapper
+- `tests/simulator/` — the deterministic engine (`plant/`, `runtime/`, `evaluation/`), its service wrapper (`simulator_main.cpp`), auxiliary runners, and simulator tests (`tests/`)
 - `tests/python/` — SIL, simulator, dashboard, and artifact tests
 - `tools/` — simulator runners, telemetry analysis, dashboard, and validation utilities
 - `doc/` — the human-written handbook; `doc/ipc/` is generated

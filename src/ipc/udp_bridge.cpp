@@ -215,8 +215,19 @@ void UdpBridge::tx_loop() {
     }
 
     tx_send_errors_.fetch_add(1, std::memory_order_relaxed);
-    if (send_error == EAGAIN) {
-      tx_eagain_.fetch_add(1, std::memory_order_relaxed);
+    const bool is_eagain = send_error == EAGAIN
+#if EWOULDBLOCK != EAGAIN
+                           || send_error == EWOULDBLOCK
+#endif
+        ;
+    if (send_error == EINTR) {
+      if (!packet.latest_only && !requeue_low_priority(packet)) {
+        tx_dropped_.fetch_add(1, std::memory_order_relaxed);
+      }
+    } else if (is_eagain || send_error == ENOBUFS) {
+      if (is_eagain) {
+        tx_eagain_.fetch_add(1, std::memory_order_relaxed);
+      }
       if (!packet.latest_only && !requeue_low_priority(packet)) {
         tx_dropped_.fetch_add(1, std::memory_order_relaxed);
       }

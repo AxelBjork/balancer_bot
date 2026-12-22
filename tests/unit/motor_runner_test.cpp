@@ -5,14 +5,12 @@
 
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <thread>
 #include <vector>
 
 #include "services/main/config.h"
 #include "services/motor/motor_service.h"
-
-extern "C" void pigpio_stub_reset();
-int pigpio_stub_get_gpio_level(int pin);
 
 namespace {
 
@@ -746,7 +744,7 @@ TEST_F(MotorRunnerTest, MotorServicePublishesActuatorFault) {
   service.on_message<MsgId::MotorTargets>(ipc::MotorTargetsPayload{500.0, 500.0});
 
   ASSERT_EQ(sink.samples.size(), 1U);
-  EXPECT_EQ(sink.samples.back().actuator_fault, 1U);
+  EXPECT_TRUE(sink.samples.back().actuator_fault);
 }
 
 TEST_F(MotorRunnerTest, MotorServicePublishesPostSlewCommandsAndIndependentFlags) {
@@ -775,7 +773,7 @@ TEST_F(MotorRunnerTest, MotorServicePublishesPostSlewCommandsAndIndependentFlags
   EXPECT_DOUBLE_EQ(sink.samples.back().right_slewed_sps, 100.0);
   EXPECT_EQ(sink.samples.back().actuator_saturation_flags,
             ActuatorSaturationLeftSlew);
-  EXPECT_EQ(sink.samples.back().actuator_fault, 0U);
+  EXPECT_FALSE(sink.samples.back().actuator_fault);
 }
 
 TEST_F(MotorRunnerTest, FeedbackReportsUpdateTiming) {
@@ -824,4 +822,360 @@ TEST_F(MotorRunnerTest, FeedbackStepsMatchDirectionWithRightMotorInversion) {
     EXPECT_LT(feedback.left_actual_steps, 0);
     EXPECT_LT(feedback.right_actual_steps, 0);
   }
+}
+
+namespace {
+
+constexpr unsigned kStandardPigpioUsableCbs = (53u * 4u - 10u) * 118u;  // 23836
+constexpr unsigned kStandardPigpioMaxWaves = 250u;
+
+void countPulsesAndDuration(const std::vector<gpioPulse_t>& pulses, unsigned left_pin,
+                            unsigned right_pin, unsigned* out_left_edges,
+                            unsigned* out_right_edges, uint32_t* out_duration_us) {
+  unsigned left = 0;
+  unsigned right = 0;
+  uint32_t duration = 0;
+  const uint32_t left_mask = 1u << left_pin;
+  const uint32_t right_mask = 1u << right_pin;
+  for (const auto& pulse : pulses) {
+    if (pulse.gpioOn & left_mask) ++left;
+    if (pulse.gpioOn & right_mask) ++right;
+    duration += pulse.usDelay;
+  }
+  *out_left_edges = left;
+  *out_right_edges = right;
+  *out_duration_us = duration;
+}
+
+std::vector<gpioPulse_t> makeEqualLrPulses(unsigned n, unsigned left_pin, unsigned right_pin) {
+  const uint32_t mask = (1u << left_pin) | (1u << right_pin);
+  std::vector<gpioPulse_t> pulses;
+  if (n == 0) {
+    pulses.push_back(gpioPulse_t{0u, 0u, DualWave::kFrameUs});
+    return pulses;
+  }
+  uint32_t cursor = 0;
+  for (unsigned i = 0; i < n; ++i) {
+    const double slot = (static_cast<double>(i) + 0.5) *
+                        static_cast<double>(DualWave::kFrameUs) / static_cast<double>(n);
+    uint32_t on_time = static_cast<uint32_t>(std::llround(slot));
+    on_time = std::min(on_time, DualWave::kFrameUs - DualWave::kMinPulse - 1u);
+    if (on_time > cursor) {
+      pulses.push_back(gpioPulse_t{0u, 0u, on_time - cursor});
+      cursor = on_time;
+    }
+    pulses.push_back(gpioPulse_t{mask, 0u, DualWave::kMinPulse});
+    cursor += DualWave::kMinPulse;
+    const uint32_t next_time = (i + 1u < n)
+                                   ? std::min(static_cast<uint32_t>(std::llround(
+                                                  (static_cast<double>(i) + 1.5) *
+                                                  static_cast<double>(DualWave::kFrameUs) /
+                                                  static_cast<double>(n))),
+                                              DualWave::kFrameUs - DualWave::kMinPulse - 1u)
+                                   : DualWave::kFrameUs;
+    pulses.push_back(gpioPulse_t{0u, mask, next_time - cursor});
+    cursor = next_time;
+  }
+  return pulses;
+}
+
+}  // namespace
+
+TEST_F(MotorRunnerTest, DualWaveLegacyVariableAllocationFragmentsAndFailsAt109) {
+  pigpio_stub_enable_finite_wave_pool(kStandardPigpioUsableCbs, kStandardPigpioMaxWaves);
+  std::deque<int> live;
+
+  for (unsigned n = 1; n <= 108; ++n) {
+    while (live.size() >= 2u) {
+      ASSERT_EQ(wave_delete(1, live.front()), 0);
+      live.pop_front();
+    }
+    auto pulses = makeEqualLrPulses(n, 5u, 7u);
+    ASSERT_EQ(wave_add_new(1), 0);
+    ASSERT_GE(wave_add_generic(1, static_cast<unsigned>(pulses.size()), pulses.data()), 0);
+    const int id = wave_create(1);
+    ASSERT_GE(id, 0) << "Unexpected failure at n=" << n;
+    live.push_back(id);
+  }
+  EXPECT_EQ(pigpio_stub_get_wave_stats().allocated_cbs, 23760u);
+
+  // Retiring n=107 frees an internal hole; n=109 needs 438 more CBs -> 24198 > 23836.
+  ASSERT_EQ(wave_delete(1, live.front()), 0);
+  live.pop_front();
+  auto pulses_109 = makeEqualLrPulses(109u, 5u, 7u);
+  ASSERT_EQ(wave_add_new(1), 0);
+  ASSERT_GE(wave_add_generic(1, static_cast<unsigned>(pulses_109.size()), pulses_109.data()), 0);
+  EXPECT_EQ(wave_create(1), PI_TOO_MANY_CBS);
+
+  // Contrast: steady 109 pulses/frame reuses just 2 slots totaling 876 CBs.
+  const auto fragmented = pigpio_stub_get_wave_stats();
+  EXPECT_EQ(fragmented.peak_cbs, 23760u);
+  EXPECT_EQ(fragmented.peak_slots, 108u);
+  ASSERT_EQ(wave_clear(1), 0);
+  pigpio_stub_enable_finite_wave_pool(kStandardPigpioUsableCbs, kStandardPigpioMaxWaves);
+  live.clear();
+  for (int i = 0; i < 500; ++i) {
+    while (live.size() >= 2u) {
+      ASSERT_EQ(wave_delete(1, live.front()), 0);
+      live.pop_front();
+    }
+    ASSERT_EQ(wave_add_new(1), 0);
+    ASSERT_GE(wave_add_generic(1, static_cast<unsigned>(pulses_109.size()), pulses_109.data()), 0);
+    const int id = wave_create(1);
+    ASSERT_GE(id, 0);
+    live.push_back(id);
+  }
+  const auto steady = pigpio_stub_get_wave_stats();
+  EXPECT_EQ(steady.allocated_cbs, 876u);
+  EXPECT_EQ(steady.peak_cbs, 876u);
+  EXPECT_EQ(steady.peak_slots, 2u);
+}
+
+TEST_F(MotorRunnerTest, DualWaveProductionBackendReusesPaddedSlotsAcrossRampAndAsymmetric) {
+  constexpr unsigned kLeftPin = 5u;
+  constexpr unsigned kRightPin = 7u;
+  pigpio_stub_enable_finite_wave_pool(kStandardPigpioUsableCbs, kStandardPigpioMaxWaves);
+  DualWave backend(1, kLeftPin, kRightPin);
+
+  std::deque<int> live;
+  auto issue_and_check = [&](unsigned left_n, unsigned right_n, bool sync) {
+    while (live.size() >= 2u) {
+      backend.deleteFrame(live.front());
+      live.pop_front();
+    }
+    const int id = backend.queueFrame(left_n, right_n, sync);
+    ASSERT_GE(id, 0) << "Failed for L=" << left_n << " R=" << right_n;
+    const auto pulses = pigpio_stub_get_wave_pulses(id);
+    unsigned left_edges = 0;
+    unsigned right_edges = 0;
+    uint32_t duration_us = 0;
+    countPulsesAndDuration(pulses, kLeftPin, kRightPin, &left_edges, &right_edges, &duration_us);
+    EXPECT_EQ(left_edges, left_n);
+    EXPECT_EQ(right_edges, right_n);
+    EXPECT_EQ(duration_us, DualWave::kFrameUs);
+    live.push_back(id);
+  };
+
+  // Equal-channel 0..109 and full 0..160 ramps (exceeds the legacy fragmentation point).
+  for (unsigned n = 0; n <= 160u; ++n) {
+    issue_and_check(n, n, !live.empty());
+  }
+  // Worst-case asymmetric frames at max scheduled rate (64 kSPS => 160 pulses/frame).
+  issue_and_check(160u, 0u, true);
+  issue_and_check(0u, 160u, true);
+  issue_and_check(160u, 159u, true);
+  issue_and_check(159u, 160u, true);
+  for (unsigned k = 0; k <= 160u; ++k) {
+    issue_and_check(k, 160u - k, true);
+  }
+  // Repeated varying-size reuse across 2000 frames.
+  for (unsigned i = 0; i < 2000u; ++i) {
+    const unsigned l = (i * 37u + 13u) % 161u;
+    const unsigned r = (i * 53u + 7u) % 161u;
+    issue_and_check(l, r, true);
+  }
+
+  const auto stats = pigpio_stub_get_wave_stats();
+  const unsigned expected_slot_cbs =
+      (kStandardPigpioUsableCbs * static_cast<unsigned>(DualWave::kWavePadPercent)) / 100u;
+  EXPECT_EQ(stats.last_pad_percent, static_cast<unsigned>(DualWave::kWavePadPercent));
+  EXPECT_EQ(stats.max_slot_cbs, expected_slot_cbs);
+  // 2 active frames in MotorRunner + 1 deferred retired frame = 3 padded slots (99% of pool).
+  EXPECT_EQ(stats.peak_slots, 3u);
+  EXPECT_EQ(stats.slot_count, 3u);
+  EXPECT_EQ(stats.live_count, 3u);
+  EXPECT_EQ(stats.allocated_cbs, 3u * expected_slot_cbs);
+  EXPECT_EQ(stats.peak_cbs, 3u * expected_slot_cbs);
+  EXPECT_LE(stats.peak_cbs, kStandardPigpioUsableCbs);
+  EXPECT_EQ(stats.wave_create_calls, 0u);
+  EXPECT_GT(stats.wave_create_pad_calls, 2300u);
+  EXPECT_EQ(stats.one_shot_send_count, 1u);
+  EXPECT_EQ(stats.sync_send_count, stats.wave_create_pad_calls - 1u);
+  EXPECT_EQ(stats.send_count, stats.wave_create_pad_calls);
+  EXPECT_EQ(stats.wave_delete_calls, stats.wave_create_pad_calls - 3u);
+
+  // stop() wipes all active and deferred slots; stale deletes after stop() are no-ops.
+  const unsigned deletes_before_stop = stats.wave_delete_calls;
+  backend.stop();
+  const auto cleared = pigpio_stub_get_wave_stats();
+  EXPECT_EQ(cleared.allocated_cbs, 0u);
+  EXPECT_EQ(cleared.slot_count, 0u);
+  EXPECT_EQ(cleared.live_count, 0u);
+  while (!live.empty()) {
+    backend.deleteFrame(live.front());
+    live.pop_front();
+  }
+  const auto after_stale_deletes = pigpio_stub_get_wave_stats();
+  EXPECT_EQ(after_stale_deletes.wave_delete_calls, deletes_before_stop);
+  EXPECT_EQ(after_stale_deletes.allocated_cbs, 0u);
+  EXPECT_EQ(after_stale_deletes.slot_count, 0u);
+  EXPECT_EQ(after_stale_deletes.live_count, 0u);
+}
+
+TEST_F(MotorRunnerTest, DualWaveDefersRetiredWaveDeletionAndHandlesStopAndStalls) {
+  constexpr unsigned kLeftPin = 5u;
+  constexpr unsigned kRightPin = 7u;
+  pigpio_stub_enable_finite_wave_pool(kStandardPigpioUsableCbs, kStandardPigpioMaxWaves);
+  const unsigned expected_slot_cbs =
+      (kStandardPigpioUsableCbs * static_cast<unsigned>(DualWave::kWavePadPercent)) / 100u;
+  DualWave backend(1, kLeftPin, kRightPin);
+
+  auto pulses_equal = [](const std::vector<gpioPulse_t>& lhs,
+                         const std::vector<gpioPulse_t>& rhs) {
+    if (lhs.size() != rhs.size()) return false;
+    for (size_t i = 0; i < lhs.size(); ++i) {
+      if (lhs[i].gpioOn != rhs[i].gpioOn || lhs[i].gpioOff != rhs[i].gpioOff ||
+          lhs[i].usDelay != rhs[i].usDelay) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  // Early-retirement protection: frame 0 must stay intact across frame 2's queue.
+  const int id0 = backend.queueFrame(10u, 10u, false);
+  const int id1 = backend.queueFrame(20u, 20u, true);
+  ASSERT_GE(id0, 0);
+  ASSERT_GE(id1, 0);
+  const auto frame0_pulses = pigpio_stub_get_wave_pulses(id0);
+  const auto frame1_pulses = pigpio_stub_get_wave_pulses(id1);
+
+  backend.deleteFrame(id0);
+  EXPECT_EQ(pigpio_stub_get_wave_stats().wave_delete_calls, 0u);
+  EXPECT_EQ(pigpio_stub_get_wave_stats().live_count, 2u);
+  EXPECT_TRUE(pulses_equal(pigpio_stub_get_wave_pulses(id0), frame0_pulses));
+
+  // Duplicate delete of the deferred ID must be a no-op.
+  backend.deleteFrame(id0);
+  EXPECT_EQ(pigpio_stub_get_wave_stats().wave_delete_calls, 0u);
+  EXPECT_TRUE(pulses_equal(pigpio_stub_get_wave_pulses(id0), frame0_pulses));
+
+  const int id2 = backend.queueFrame(30u, 30u, true);
+  ASSERT_GE(id2, 0);
+  EXPECT_NE(id2, id0);
+  EXPECT_NE(id2, id1);
+  EXPECT_EQ(pigpio_stub_get_wave_stats().live_count, 3u);
+  EXPECT_EQ(pigpio_stub_get_wave_stats().peak_slots, 3u);
+  EXPECT_TRUE(pulses_equal(pigpio_stub_get_wave_pulses(id0), frame0_pulses));
+  EXPECT_TRUE(pulses_equal(pigpio_stub_get_wave_pulses(id1), frame1_pulses));
+
+  // Retiring frame 1 releases frame 0; frame 3 can now reuse frame 0's slot.
+  backend.deleteFrame(id1);
+  EXPECT_EQ(pigpio_stub_get_wave_stats().wave_delete_calls, 1u);
+  EXPECT_TRUE(pigpio_stub_get_wave_pulses(id0).empty());
+  EXPECT_TRUE(pulses_equal(pigpio_stub_get_wave_pulses(id1), frame1_pulses));
+  const int id3 = backend.queueFrame(40u, 40u, true);
+  EXPECT_EQ(id3, id0);
+  EXPECT_TRUE(pulses_equal(pigpio_stub_get_wave_pulses(id1), frame1_pulses));
+
+  // Two-frame stall retirement deletes older deferred IDs and stays within 3 slots.
+  backend.deleteFrame(id2);
+  backend.deleteFrame(id3);
+  const auto after_stall = pigpio_stub_get_wave_stats();
+  EXPECT_EQ(after_stall.wave_delete_calls, 3u);
+  EXPECT_EQ(after_stall.live_count, 1u);
+  ASSERT_GE(backend.queueFrame(50u, 50u, true), 0);
+  ASSERT_GE(backend.queueFrame(60u, 60u, true), 0);
+  EXPECT_EQ(pigpio_stub_get_wave_stats().peak_slots, 3u);
+  EXPECT_EQ(pigpio_stub_get_wave_stats().allocated_cbs, 3u * expected_slot_cbs);
+
+  // stop() + stale deleteFrame() must not leak or poison deferred state for new frames.
+  const unsigned deletes_before_stop = pigpio_stub_get_wave_stats().wave_delete_calls;
+  backend.stop();
+  backend.deleteFrame(id0);
+  backend.deleteFrame(id1);
+  const auto after_stop = pigpio_stub_get_wave_stats();
+  EXPECT_EQ(after_stop.wave_delete_calls, deletes_before_stop);
+  EXPECT_EQ(after_stop.live_count, 0u);
+  EXPECT_EQ(after_stop.slot_count, 0u);
+  EXPECT_EQ(after_stop.allocated_cbs, 0u);
+
+  const int fresh0 = backend.queueFrame(15u, 15u, false);
+  const int fresh1 = backend.queueFrame(25u, 25u, true);
+  EXPECT_EQ(fresh0, 0);
+  EXPECT_EQ(fresh1, 1);
+  const auto fresh0_pulses = pigpio_stub_get_wave_pulses(fresh0);
+  backend.deleteFrame(fresh0);
+  EXPECT_EQ(pigpio_stub_get_wave_stats().wave_delete_calls, deletes_before_stop);
+  EXPECT_TRUE(pulses_equal(pigpio_stub_get_wave_pulses(fresh0), fresh0_pulses));
+
+  // Verify MotorRunner direction reversals under finite pool stay within 3 slots.
+  Stepper left(1, Stepper::Pins{kLeftPin, 6, 13});
+  Stepper right(1, Stepper::Pins{kRightPin, 8, 14});
+  MotorRunner runner(left, right, 400.0, Config::motor_slew_sps_per_s);
+  uint64_t now_us = 2500;
+  for (int i = 0; i < 40; ++i, now_us += 2500) {
+    runner.setTargets(12000.0, 12000.0, now_us);
+  }
+  const int64_t steps_before_reversal = runner.getActualLeftSteps();
+  EXPECT_GT(steps_before_reversal, 0);
+  const unsigned stops_before_reversal = pigpio_stub_get_wave_stats().stop_calls;
+  for (int i = 0; i < 80; ++i, now_us += 2500) {
+    runner.setTargets(-12000.0, -12000.0, now_us);
+  }
+  EXPECT_FALSE(runner.getFeedbackSample().actuator_fault);
+  EXPECT_GT(pigpio_stub_get_wave_stats().stop_calls, stops_before_reversal);
+  EXPECT_LT(runner.getActualLeftSteps(), steps_before_reversal);
+  const auto rev_stats = pigpio_stub_get_wave_stats();
+  EXPECT_LE(rev_stats.peak_slots, 3u);
+  EXPECT_LE(rev_stats.peak_cbs, kStandardPigpioUsableCbs);
+}
+
+TEST_F(MotorRunnerTest, DualWavePreservesInjectedFailuresAndMotorRunnerLatchesFault) {
+  pigpio_stub_enable_finite_wave_pool(kStandardPigpioUsableCbs, kStandardPigpioMaxWaves);
+  DualWave backend(1, 5u, 7u);
+
+  const struct {
+    const char* op;
+    int rc;
+  } cases[] = {
+      {"wave_add_new", -91},
+      {"wave_add_generic", -92},
+      {"wave_create_and_pad", PI_TOO_MANY_CBS},
+      {"wave_send_using_mode", -93},
+  };
+  for (const auto& tc : cases) {
+    pigpio_stub_fail_next_op(tc.op, tc.rc);
+    testing::internal::CaptureStderr();
+    EXPECT_EQ(backend.queueFrame(10u, 10u, false), -1) << tc.op;
+    const std::string err = testing::internal::GetCapturedStderr();
+    EXPECT_NE(err.find(tc.op), std::string::npos) << err;
+    EXPECT_NE(err.find("rc=" + std::to_string(tc.rc)), std::string::npos) << err;
+    EXPECT_NE(err.find("pad_pct=" + std::to_string(DualWave::kWavePadPercent)), std::string::npos)
+        << err;
+    EXPECT_EQ(pigpio_stub_get_wave_stats().live_count, 0u) << "Leaked wave after " << tc.op;
+  }
+
+  // Wire production DualWave inside MotorRunner and verify fault latching & stop.
+  Stepper left(1, Stepper::Pins{5, 6, 13});
+  Stepper right(1, Stepper::Pins{7, 8, 14});
+  MotorRunner runner(left, right, 400.0, 1e9);
+  uint64_t now_us = 2500;
+  runner.setTargets(40000.0, 40000.0, now_us);
+  EXPECT_FALSE(runner.getFeedbackSample().actuator_fault);
+
+  const auto before_fault = pigpio_stub_get_wave_stats();
+  pigpio_stub_fail_next_op("wave_create_and_pad", PI_TOO_MANY_CBS);
+  now_us += 2500;
+  testing::internal::CaptureStderr();
+  runner.setTargets(41296.0, 41296.0, now_us);
+  const std::string fault_log = testing::internal::GetCapturedStderr();
+  EXPECT_TRUE(runner.getFeedbackSample().actuator_fault);
+  EXPECT_NE(fault_log.find("op=wave_create_and_pad rc=-67"), std::string::npos) << fault_log;
+  EXPECT_NE(fault_log.find("MotorRunner actuator fault latched"), std::string::npos) << fault_log;
+
+  const auto after_fault = pigpio_stub_get_wave_stats();
+  EXPECT_GT(after_fault.stop_calls, before_fault.stop_calls);
+  EXPECT_EQ(after_fault.live_count, 0u);
+  EXPECT_EQ(after_fault.slot_count, 0u);
+  EXPECT_EQ(after_fault.allocated_cbs, 0u);
+
+  // Subsequent ticks remain latched and do not queue more waves or leak slots.
+  now_us += 2500;
+  runner.setTargets(1000.0, 1000.0, now_us);
+  const auto after_latched_tick = pigpio_stub_get_wave_stats();
+  EXPECT_EQ(after_latched_tick.send_count, after_fault.send_count);
+  EXPECT_EQ(after_latched_tick.live_count, 0u);
+  EXPECT_EQ(after_latched_tick.allocated_cbs, 0u);
+  EXPECT_TRUE(runner.getFeedbackSample().actuator_fault);
 }

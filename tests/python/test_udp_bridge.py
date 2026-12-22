@@ -4,6 +4,17 @@ import math
 from generated_balancer import BalancerMsgId, ImuRawPayload, PhysicsTickPayload, SystemTelemetryPayload
 
 
+def receive_telemetry_for_tick(udp, timestamp_us: int) -> SystemTelemetryPayload:
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        msg_id, payload_bytes = udp.recv(timeout=1.0)
+        if msg_id == int(BalancerMsgId.SystemTelemetry):
+            sample = SystemTelemetryPayload.unpack(payload_bytes)
+            if sample.sender_monotonic_ns == timestamp_us * 1000:
+                return sample
+    raise AssertionError(f"No controller telemetry for tick {timestamp_us}")
+
+
 def test_udp_bridge_accepts_raw_imu_data_for_control_telemetry(fresh_udp):
     udp = fresh_udp
     pitch_rad = 0.125
@@ -23,7 +34,7 @@ def test_udp_bridge_accepts_raw_imu_data_for_control_telemetry(fresh_udp):
             acc=[
                 -9.81 * math.sin(sample_pitch_rad),
                 0.0,
-                    -9.81 * math.cos(sample_pitch_rad),
+                -9.81 * math.cos(sample_pitch_rad),
             ],
             gyr=[0.0, pitch_rate_rad_s, 0.0],
             timestamp_us=timestamp_us,
@@ -31,21 +42,13 @@ def test_udp_bridge_accepts_raw_imu_data_for_control_telemetry(fresh_udp):
         udp.send(BalancerMsgId.ImuRawData, sample.pack())
         udp.send(BalancerMsgId.PhysicsTick, PhysicsTickPayload(dt_s=0.0025, timestamp_us=timestamp_us).pack())
 
-    latest = None
-    deadline = time.monotonic() + 0.01
-    while time.monotonic() < deadline:
-        try:
-            msg_id, payload_bytes = udp.recv(timeout=0.1)
-        except TimeoutError:
-            continue
-        if msg_id != int(BalancerMsgId.SystemTelemetry):
-            continue
-        latest = SystemTelemetryPayload.unpack(payload_bytes)
+        # Synchronize on the controller clock. A short wall-time drain after
+        # the full burst can leave the reader partway through the ramp.
+        latest = receive_telemetry_for_tick(udp, timestamp_us)
 
-    assert latest is not None, "UDP bridge did not produce telemetry from raw IMU input"
     assert latest.run_id != 0
     assert latest.packet_seq > 0
     assert latest.loop_seq > 0
-    assert latest.sender_monotonic_ns > 0
-    assert math.isclose(latest.pitch_deg, math.degrees(pitch_rad), abs_tol=0.35)
-    assert math.isclose(latest.raw_acc_pitch_deg, math.degrees(pitch_rad), abs_tol=1e-4)
+    assert latest.sender_monotonic_ns == timestamp_us * 1000
+    assert math.isclose(latest.attitude.pitch_deg, math.degrees(pitch_rad), abs_tol=0.35)
+    assert math.isclose(latest.imu.raw_acc_pitch_deg, math.degrees(pitch_rad), abs_tol=1e-4)

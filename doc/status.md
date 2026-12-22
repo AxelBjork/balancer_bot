@@ -1,6 +1,6 @@
 # Current status
 
-Snapshot: **2026-08-17**.
+Working tree based on `cf99392`.
 
 The current software comparison surface is the `StepperPhaseElectrical` plant
 with the v12 velocity-reference outer loop. The old `DirectActuator` profile is
@@ -10,21 +10,20 @@ physical model used to judge the robot.
 ## Verified in the repository
 
 - The host gate is `pytest --build`.
-- The latest host gate completed with CTest passing, `130` Python tests passed,
-  `7` intentional skips, and `11` expected strict xfails.
-- The C++ suite completed with `259/259` tests passed.
-- The focused behavioral matrix reports `23 passed, 4 skipped, 8 strict
-  xfailed` for the electrical profile and `31 passed, 3 skipped, 1 strict
-  xfailed` for DirectActuator.
+- The latest host run passed all 303 C++ tests and 178 Python tests.
+- The latest behavioral matrix (`build/sim/simulator_behavioral_matrix.md`) reports
+  27 passes for `StepperPhaseElectrical` and 25 for `DirectActuator`, with no expected failures.
 - The electrical model uses the production 1/32 geometry: `6400 STEP/rev`,
-  `40.448 µm/STEP`, and a fixed `16000 SPS` balance ceiling.
+  `40.448 µm/STEP`, and the root [`pid.conf`](../pid.conf) `48000 SPS` balance
+  ceiling (within the `64000 SPS` pulse-scheduler ceiling in
+  `src/services/main/config.h`).
 - The electrical actuator model includes timestamped STEP events, magnetic
   field/rotor phase, voltage-limited winding currents, back-EMF, torque, and
   completed-step feedback. It does not convert SPS directly into force.
 - The v12 controller uses a reversal-aware velocity reference, shared
   acceleration authority, velocity P feedback, optional bounded leaky I, and
   fixed COM trim. The controller does not learn trim online.
-- The root [`pid.conf`](../pid.conf) uses velocity P feedback with zero I.
+- The root [`pid.conf`](../pid.conf) uses velocity PI with a 6 s leak time.
   The [electrical benchmark profile](../tests/data/stepper_authority_pid.conf)
   exercises velocity PI at higher speed in simulation only.
 
@@ -50,13 +49,12 @@ physical robot, especially near command or balance authority limits.
 
 ## Remaining engineering question
 
-The broad simulator search found a stable P-only region and did not justify
-enabling integral action. The golden profile produces useful signed motion at
-`cart_damping = 1`; its nominal full-forward run travels about `0.61 m` for
-about `0.56 m` of reference travel, with roughly 90% hold-velocity tracking.
-The remaining direct constant-lean and delayed-estimator cases are explicit
-simulator boundaries. Static friction and COM behavior remain separate future
-model/hardware investigations.
+The [fixed trim tests](testing/strategy.md#com-trim-comparison) assume
+manual calibration to within 0.5°. Check the actual equilibrium after
+changing the payload. Physical imbalance also affects recovery distance.
+In an additional electrical simulation with 3° of COM offset and matching
+trim, the 67° brace recovery took 1.58 m of travel on the harder side,
+exceeding the 1 m benchmark limit. The opposite side took 0.48 m.
 
 ## Confidence boundaries
 

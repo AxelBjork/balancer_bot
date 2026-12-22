@@ -1,10 +1,8 @@
-#include "simulator/tuner_support.h"
+#include "simulator/evaluation/tuner_support.h"
 
 #include <algorithm>
 #include <cmath>
-#include <iomanip>
 #include <limits>
-#include <sstream>
 
 #include "services/main/config.h"
 
@@ -65,25 +63,25 @@ void calculate_slew_metrics(const SimulatorRunResult& result, ScenarioMetrics& m
   size_t slew_active_count = 0;
   size_t longest_slew_frames = 0;
   size_t current_slew_frames = 0;
-  double previous_pitch_rad = rows.front().pitch_deg * M_PI / 180.0;
-  double previous_target_rad = rows.front().final_pitch_target_deg * M_PI / 180.0;
-  double previous_rate_term = rows.front().pitch_rate_feedback_sps;
-  double previous_accel_term = rows.front().pitch_accel_feedback_sps;
+  double previous_pitch_rad = units::deg_to_rad(rows.front().controller.attitude.pitch_deg);
+  double previous_target_rad =
+      units::deg_to_rad(rows.front().controller.attitude.final_pitch_target_deg);
+  double previous_rate_term = rows.front().controller.balance.pitch_rate_feedback_sps;
+  double previous_accel_term = rows.front().controller.balance.pitch_accel_feedback_sps;
   for (size_t index = 1; index < rows.size(); ++index) {
     const auto& previous = rows[index - 1];
     const auto& row = rows[index];
-    const double pitch_rad = row.pitch_deg * M_PI / 180.0;
-    const double target_rad = row.final_pitch_target_deg * M_PI / 180.0;
-    const double pitch_error_delta =
-        row.active_pitch_gain_sps_per_rad * (pitch_rad - previous_pitch_rad);
-    const double pitch_rate_delta = row.pitch_rate_feedback_sps - previous_rate_term;
-    const double pitch_accel_delta = row.pitch_accel_feedback_sps - previous_accel_term;
-    const double pitch_target_delta =
-        -row.active_pitch_gain_sps_per_rad * (target_rad - previous_target_rad);
-    const double requested_delta = row.u_sps - previous.u_sps;
+    const auto& c = row.controller;
+    const double pitch_rad = units::deg_to_rad(c.attitude.pitch_deg);
+    const double target_rad = units::deg_to_rad(c.attitude.final_pitch_target_deg);
+    const double pitch_error_delta = c.active_pid.pitch_gain * (pitch_rad - previous_pitch_rad);
+    const double pitch_rate_delta = c.balance.pitch_rate_feedback_sps - previous_rate_term;
+    const double pitch_accel_delta = c.balance.pitch_accel_feedback_sps - previous_accel_term;
+    const double pitch_target_delta = -c.active_pid.pitch_gain * (target_rad - previous_target_rad);
+    const double requested_delta = c.u_sps - previous.controller.u_sps;
     const double requested_applied_error = std::max(
-        std::abs(row.left_sps - row.left_slewed_sps),
-        std::abs(row.right_sps - row.right_slewed_sps));
+        std::abs(row.motors.left_target_sps - row.motors.left_slewed_sps),
+        std::abs(row.motors.right_target_sps - row.motors.right_slewed_sps));
 
     requested_deltas.push_back(std::abs(requested_delta));
     pitch_error_deltas.push_back(std::abs(pitch_error_delta));
@@ -96,7 +94,7 @@ void calculate_slew_metrics(const SimulatorRunResult& result, ScenarioMetrics& m
                           Config::motor_slew_sps_per_s / Config::control_hz);
 
     const bool slew_active = requested_applied_error > 1e-9 ||
-                             (row.actuator_saturation_flags &
+                             (row.motors.actuator_saturation_flags &
                               (ActuatorSaturationLeftSlew | ActuatorSaturationRightSlew));
     if (slew_active) {
       ++slew_active_count;
@@ -107,8 +105,8 @@ void calculate_slew_metrics(const SimulatorRunResult& result, ScenarioMetrics& m
     }
     previous_pitch_rad = pitch_rad;
     previous_target_rad = target_rad;
-    previous_rate_term = row.pitch_rate_feedback_sps;
-    previous_accel_term = row.pitch_accel_feedback_sps;
+    previous_rate_term = c.balance.pitch_rate_feedback_sps;
+    previous_accel_term = c.balance.pitch_accel_feedback_sps;
   }
 
   const double frame_count = static_cast<double>(rows.size() - 1);
@@ -267,20 +265,21 @@ void calculate_hold_metrics(const SimulatorRunResult& result, ScenarioMetrics& m
       if (dt_s <= 0.0) continue;
 
       accumulated.duration_s += dt_s;
-      accumulated.user_sum += row.user_velocity_mps * dt_s;
-      accumulated.reference_sum += row.reference_velocity_mps * dt_s;
-      accumulated.actual_sum += row.plant_velocity * dt_s;
+      const auto& motion = row.controller.motion;
+      accumulated.user_sum += motion.user_velocity_mps * dt_s;
+      accumulated.reference_sum += motion.reference_velocity_mps * dt_s;
+      accumulated.actual_sum += row.plant.velocity_mps * dt_s;
 
-      if (std::abs(row.reference_velocity_mps) > 0.01) {
-        const double error = row.plant_velocity - row.reference_velocity_mps;
+      if (std::abs(motion.reference_velocity_mps) > 0.01) {
+        const double error = row.plant.velocity_mps - motion.reference_velocity_mps;
         accumulated.absolute_error_sum += std::abs(error) * dt_s;
         accumulated.target_fraction_sum +=
             std::clamp(1.0 - std::abs(error) /
-                                 std::max(0.01, std::abs(row.reference_velocity_mps)),
+                                 std::max(0.01, std::abs(motion.reference_velocity_mps)),
                        0.0, 1.0) *
             dt_s;
         accumulated.target_duration_s += dt_s;
-        if (row.plant_velocity * row.reference_velocity_mps > 0.0) {
+        if (row.plant.velocity_mps * motion.reference_velocity_mps > 0.0) {
           accumulated.direction_count_s += dt_s;
         }
       }
@@ -328,12 +327,12 @@ void calculate_release_metrics(const SimulatorRunResult& result, ScenarioMetrics
       const auto& row = rows[index];
       if (row.sim_time_s < release_s) continue;
       if (row.sim_time_s >= next_command_s) break;
-      distance_m += std::abs(row.plant_velocity) * dt_at(rows, index);
+      distance_m += std::abs(row.plant.velocity_mps) * dt_at(rows, index);
       rebound_velocity_mps =
-          std::max(rebound_velocity_mps, std::max(0.0, -direction * row.plant_velocity));
+          std::max(rebound_velocity_mps, std::max(0.0, -direction * row.plant.velocity_mps));
       if (row.sim_time_s >= release_s + 0.5 &&
-          std::abs(row.plant_velocity) <= 0.005 &&
-          std::abs(row.reference_velocity_mps) <= 0.005) {
+          std::abs(row.plant.velocity_mps) <= 0.005 &&
+          std::abs(row.controller.motion.reference_velocity_mps) <= 0.005) {
         break;
       }
     }
@@ -350,16 +349,20 @@ void calculate_active_distance_metrics(const SimulatorRunResult& result,
 
   const auto& rows = result.rows;
   const double duration_s = interval.end_s - interval.start_s;
-  const auto position = [](const SimulatorTimelineRow& row) { return row.plant_position; };
+  const auto position = [](const SimulatorTimelineRow& row) { return row.plant.position_m; };
   const auto reference_velocity =
-      [](const SimulatorTimelineRow& row) { return row.reference_velocity_mps; };
-  const auto actual_velocity = [](const SimulatorTimelineRow& row) { return row.plant_velocity; };
-  const auto reference_acceleration =
-      [](const SimulatorTimelineRow& row) { return row.reference_acceleration_mps2; };
-  const auto p_acceleration =
-      [](const SimulatorTimelineRow& row) { return row.velocity_p_acceleration_mps2; };
-  const auto i_acceleration =
-      [](const SimulatorTimelineRow& row) { return row.velocity_i_acceleration_mps2; };
+      [](const SimulatorTimelineRow& row) { return row.controller.motion.reference_velocity_mps; };
+  const auto actual_velocity =
+      [](const SimulatorTimelineRow& row) { return row.plant.velocity_mps; };
+  const auto reference_acceleration = [](const SimulatorTimelineRow& row) {
+    return row.controller.motion.reference_acceleration_mps2;
+  };
+  const auto p_acceleration = [](const SimulatorTimelineRow& row) {
+    return row.controller.motion.velocity_p_acceleration_mps2;
+  };
+  const auto i_acceleration = [](const SimulatorTimelineRow& row) {
+    return row.controller.motion.velocity_i_acceleration_mps2;
+  };
 
   metrics.active_command_start_s = interval.start_s;
   metrics.active_command_end_s = interval.end_s;
@@ -390,14 +393,15 @@ void calculate_active_distance_metrics(const SimulatorRunResult& result,
   metrics.active_peak_a_i_mps2 = 0.0;
   for (const auto& row : rows) {
     if (row.sim_time_s < interval.start_s || row.sim_time_s > interval.end_s) continue;
+    const auto& motion = row.controller.motion;
     metrics.active_peak_mechanical_velocity_mps =
-        std::max(metrics.active_peak_mechanical_velocity_mps, std::abs(row.plant_velocity));
+        std::max(metrics.active_peak_mechanical_velocity_mps, std::abs(row.plant.velocity_mps));
     metrics.active_peak_a_ref_mps2 =
-        std::max(metrics.active_peak_a_ref_mps2, std::abs(row.reference_acceleration_mps2));
+        std::max(metrics.active_peak_a_ref_mps2, std::abs(motion.reference_acceleration_mps2));
     metrics.active_peak_a_p_mps2 =
-        std::max(metrics.active_peak_a_p_mps2, std::abs(row.velocity_p_acceleration_mps2));
+        std::max(metrics.active_peak_a_p_mps2, std::abs(motion.velocity_p_acceleration_mps2));
     metrics.active_peak_a_i_mps2 =
-        std::max(metrics.active_peak_a_i_mps2, std::abs(row.velocity_i_acceleration_mps2));
+        std::max(metrics.active_peak_a_i_mps2, std::abs(motion.velocity_i_acceleration_mps2));
   }
   metrics.active_distance_valid =
       std::isfinite(metrics.signed_distance_m) && std::isfinite(metrics.reference_distance_m) &&
@@ -418,7 +422,7 @@ ScenarioMetrics calculate_tuning_metrics(const SimulatorRunResult& result) {
   const bool drive = result.scenario.name.find("drive") != std::string::npos;
   double command_squared = 0.0;
   size_t command_count = 0;
-  double previous_command = rows.front().u_sps;
+  double previous_command = rows.front().controller.u_sps;
   double initial_rate = result.scenario.plant.initial.pitch_rate_dps;
   double observed_rate_sign = initial_rate;
   bool arrested = false;
@@ -452,81 +456,85 @@ ScenarioMetrics calculate_tuning_metrics(const SimulatorRunResult& result) {
 
   for (size_t index = 0; index < rows.size(); ++index) {
     const auto& row = rows[index];
+    const auto& c = row.controller;
+    const auto& motion = c.motion;
+    const auto& plant = row.plant;
+    const double axle_sps = c.observer.corrected_axle_velocity_sps;
     const double dt_s = dt_at(rows, index);
-    metrics.peak_pitch_deg = std::max(metrics.peak_pitch_deg, std::abs(row.plant_pitch_deg));
-    metrics.peak_rate_dps = std::max(metrics.peak_rate_dps, std::abs(row.plant_pitch_rate_dps));
+    metrics.peak_pitch_deg = std::max(metrics.peak_pitch_deg, std::abs(plant.pitch_deg));
+    metrics.peak_rate_dps = std::max(metrics.peak_rate_dps, std::abs(plant.pitch_rate_dps));
     metrics.drive_pitch_peak_deg =
-        std::max(metrics.drive_pitch_peak_deg, std::abs(row.drive_pitch_target_deg));
-    command_squared += row.u_sps * row.u_sps;
+        std::max(metrics.drive_pitch_peak_deg, std::abs(c.attitude.drive_pitch_target_deg));
+    command_squared += c.u_sps * c.u_sps;
     ++command_count;
-    if (index > 0) metrics.command_total_variation_sps += std::abs(row.u_sps - previous_command);
-    previous_command = row.u_sps;
+    if (index > 0) metrics.command_total_variation_sps += std::abs(c.u_sps - previous_command);
+    previous_command = c.u_sps;
 
     if (row.sim_time_s >= start_s) {
-      metrics.pitch_iae_deg_s += std::abs(row.plant_pitch_deg) * dt_s;
-      metrics.velocity_iae_sps_s += std::abs(row.corrected_axle_velocity_sps) * dt_s;
+      metrics.pitch_iae_deg_s += std::abs(plant.pitch_deg) * dt_s;
+      metrics.velocity_iae_sps_s += std::abs(axle_sps) * dt_s;
       const double mechanical_target_error =
-          std::abs(row.plant_velocity - row.reference_velocity_mps);
+          std::abs(plant.velocity_mps - motion.reference_velocity_mps);
       mechanical_target_error_iae += mechanical_target_error * dt_s;
       metrics.mechanical_velocity_peak_mps =
-          std::max(metrics.mechanical_velocity_peak_mps, std::abs(row.plant_velocity));
+          std::max(metrics.mechanical_velocity_peak_mps, std::abs(plant.velocity_mps));
       if (row.sim_time_s >= result.scenario.duration_s - 1.0) {
         mechanical_late_error_sum += mechanical_target_error;
         ++mechanical_late_count;
       }
-      if (std::abs(row.reference_velocity_mps) > 0.01) {
+      if (std::abs(motion.reference_velocity_mps) > 0.01) {
         ++mechanical_target_count;
         const double target_fraction = std::clamp(
-            1.0 - mechanical_target_error / std::max(0.01, std::abs(row.reference_velocity_mps)),
+            1.0 - mechanical_target_error / std::max(0.01, std::abs(motion.reference_velocity_mps)),
             0.0, 1.0);
         mechanical_target_fraction_sum += target_fraction;
-        if (row.plant_velocity * row.reference_velocity_mps > 0.0) {
+        if (plant.velocity_mps * motion.reference_velocity_mps > 0.0) {
           ++mechanical_direction_correct_count;
         }
       }
-      const double magnitude = std::abs(row.plant_pitch_deg);
+      const double magnitude = std::abs(plant.pitch_deg);
       if (std::abs(primary_pitch_sign) < 0.1 && magnitude >= 0.1) {
-        primary_pitch_sign = row.plant_pitch_deg;
+        primary_pitch_sign = plant.pitch_deg;
       }
       if (std::abs(primary_pitch_sign) >= 0.1 && !pitch_crossed_zero) {
         first_peak = std::max(first_peak, magnitude);
-        pitch_crossed_zero = primary_pitch_sign * row.plant_pitch_deg <= 0.0;
+        pitch_crossed_zero = primary_pitch_sign * plant.pitch_deg <= 0.0;
       } else {
         rebound = std::max(rebound, magnitude);
       }
       if (!arrested && std::abs(observed_rate_sign) < 1e-6 &&
-          std::abs(row.plant_pitch_rate_dps) > 1e-3) {
-        observed_rate_sign = row.plant_pitch_rate_dps;
+          std::abs(plant.pitch_rate_dps) > 1e-3) {
+        observed_rate_sign = plant.pitch_rate_dps;
       }
       if (!arrested && std::abs(observed_rate_sign) > 1e-6 &&
-          observed_rate_sign * row.plant_pitch_rate_dps <= 0.0) {
+          observed_rate_sign * plant.pitch_rate_dps <= 0.0) {
         metrics.arrest_time_s = row.sim_time_s - start_s;
         arrested = true;
       }
     }
 
-    if (row.velocity_feedback_valid > 0.5 && std::isfinite(row.plant_velocity) &&
-        std::isfinite(row.velocity_feedback_estimate_mps)) {
-      const double observer_error = row.velocity_feedback_estimate_mps - row.plant_velocity;
+    if (motion.velocity_feedback_valid && std::isfinite(plant.velocity_mps) &&
+        std::isfinite(motion.velocity_feedback_estimate_mps)) {
+      const double observer_error = motion.velocity_feedback_estimate_mps - plant.velocity_mps;
       observer_abs_error_sum += std::abs(observer_error);
       observer_error_sum += observer_error;
       observer_error_squared += observer_error * observer_error;
       ++observer_count;
     }
 
-    if (row.outer_acceleration_limited > 0.5) {
+    if (motion.outer_acceleration_limited) {
       metrics.outer_acceleration_limited_time_s += dt_s;
     }
-    if (row.outer_pitch_target_limited > 0.5) {
+    if (motion.outer_pitch_target_limited) {
       metrics.outer_pitch_target_limited_time_s += dt_s;
     }
     const double configured_balance_limit =
         std::max(1.0, std::abs(ConfigPid::values.balance_max_sps));
-    if (std::abs(row.u_sps) >= 0.95 * configured_balance_limit) {
+    if (std::abs(c.u_sps) >= 0.95 * configured_balance_limit) {
       metrics.command_near_rail_time_s += dt_s;
     }
 
-    if (row.command_saturated > 0.5) {
+    if (row.command_saturated) {
       metrics.saturation_time_s += dt_s;
       continuous_saturation_s += dt_s;
       metrics.max_continuous_saturation_s =
@@ -536,18 +544,18 @@ ScenarioMetrics calculate_tuning_metrics(const SimulatorRunResult& result) {
     }
 
     if (row.sim_time_s >= result.scenario.duration_s - 1.0) {
-      final_velocity_sum += row.corrected_axle_velocity_sps;
+      final_velocity_sum += axle_sps;
       ++final_velocity_count;
-      final_velocity_mps_sum += row.plant_velocity;
+      final_velocity_mps_sum += plant.velocity_mps;
       ++final_velocity_mps_count;
     }
     if (row.sim_time_s >= result.scenario.duration_s - 1.0 &&
         row.sim_time_s < result.scenario.duration_s - 0.5) {
-      preceding_tail_squared += row.plant_pitch_deg * row.plant_pitch_deg;
+      preceding_tail_squared += plant.pitch_deg * plant.pitch_deg;
       ++preceding_tail_count;
     }
     if (row.sim_time_s >= result.scenario.duration_s - 0.5) {
-      final_tail_squared += row.plant_pitch_deg * row.plant_pitch_deg;
+      final_tail_squared += plant.pitch_deg * plant.pitch_deg;
       ++final_tail_count;
     }
     if (drive) {
@@ -555,12 +563,12 @@ ScenarioMetrics calculate_tuning_metrics(const SimulatorRunResult& result) {
       const bool negative_drive = row.sim_time_s >= 5.0 && row.sim_time_s < 7.0;
       if (positive_drive || negative_drive) {
         const double reference_sps = positive_drive ? 600.0 : -600.0;
-        drive_error_sum += std::abs(row.corrected_axle_velocity_sps - reference_sps);
+        drive_error_sum += std::abs(axle_sps - reference_sps);
         ++drive_count;
       }
       if ((row.sim_time_s >= 3.0 && row.sim_time_s < 5.0) ||
           (row.sim_time_s >= 7.0 && row.sim_time_s <= 9.0)) {
-        stop_squared += row.corrected_axle_velocity_sps * row.corrected_axle_velocity_sps;
+        stop_squared += axle_sps * axle_sps;
         ++stop_count;
       }
     }
@@ -600,7 +608,9 @@ ScenarioMetrics calculate_tuning_metrics(const SimulatorRunResult& result) {
           ? mechanical_target_fraction_sum / static_cast<double>(mechanical_target_count)
           : 1.0;
   const double configured_outer_limit_deg =
-      result.rows.empty() ? 0.0 : std::abs(result.rows.back().active_outer_pitch_limit_deg);
+      result.rows.empty()
+          ? 0.0
+          : std::abs(result.rows.back().controller.active_pid.outer_pitch_limit_deg);
   metrics.outer_limit_fraction = configured_outer_limit_deg > 1e-9
                                     ? metrics.drive_pitch_peak_deg / configured_outer_limit_deg
                                     : 0.0;
@@ -638,9 +648,10 @@ ScenarioMetrics calculate_tuning_metrics(const SimulatorRunResult& result) {
     const bool stays_settled = std::all_of(rows.begin() + static_cast<std::ptrdiff_t>(index), rows.end(),
         [&](const auto& later) {
           if (later.sim_time_s > window_end_s) return true;
-          return std::abs(later.plant_pitch_deg) < kSettledPitchDeg &&
-                 std::abs(later.plant_pitch_rate_dps) < kSettledRateDps &&
-                 std::abs(later.corrected_axle_velocity_sps) < kSettledVelocitySps;
+          return std::abs(later.plant.pitch_deg) < kSettledPitchDeg &&
+                 std::abs(later.plant.pitch_rate_dps) < kSettledRateDps &&
+                 std::abs(later.controller.observer.corrected_axle_velocity_sps) <
+                     kSettledVelocitySps;
         });
     if (stays_settled) {
       metrics.settled = true;
@@ -656,154 +667,4 @@ ScenarioMetrics calculate_tuning_metrics(const SimulatorRunResult& result) {
                  result.controller_fault_flags == 0 && std::isfinite(metrics.peak_pitch_deg) &&
                  std::isfinite(metrics.peak_rate_dps);
   return metrics;
-}
-
-double normalized_tuning_metric(double value, double baseline) {
-  if (!std::isfinite(value)) return 10.0;
-  return value / std::max(1e-6, std::abs(baseline));
-}
-
-bool tuning_metrics_dominate(const std::vector<double>& left, const std::vector<double>& right) {
-  if (left.size() != right.size() || left.empty()) return false;
-  bool strictly_better = false;
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index] > right[index]) return false;
-    strictly_better = strictly_better || left[index] < right[index];
-  }
-  return strictly_better;
-}
-
-std::vector<double> tuning_pareto_objectives(TunerRankingStage stage,
-                                             const TunerRankingSummary& value) {
-  switch (stage) {
-    case TunerRankingStage::Inner:
-      return {value.worst_settling_time_s, value.total_pitch_iae_deg_s,
-              value.worst_peak_pitch_deg, value.worst_peak_rate_dps,
-              value.neutral_command_variation_sps};
-    case TunerRankingStage::Authority:
-      return {value.worst_arrest_time_s, value.worst_settling_time_s,
-              value.worst_rebound_ratio, value.max_continuous_saturation_s,
-              value.residual_velocity_sps, value.post_recovery_command_variation_sps};
-    case TunerRankingStage::Velocity:
-      return {value.total_velocity_iae_sps_s, value.total_drive_tracking_mae_sps,
-              value.worst_settling_time_s, value.worst_peak_pitch_deg,
-              value.post_recovery_command_variation_sps};
-    case TunerRankingStage::Drive:
-      return {value.total_drive_tracking_mae_sps, value.total_stop_speed_rms_sps,
-              value.worst_peak_pitch_deg, value.max_continuous_saturation_s,
-              value.post_recovery_command_variation_sps};
-    case TunerRankingStage::Trim:
-      return {value.trim_speed_magnitude_sps, value.trim_symmetry_sps,
-              value.post_recovery_command_variation_sps, value.worst_settling_time_s};
-    case TunerRankingStage::Joint:
-      return {value.worst_settling_time_s, value.total_pitch_iae_deg_s,
-              value.neutral_command_variation_sps, value.total_velocity_iae_sps_s,
-              value.total_drive_tracking_mae_sps};
-  }
-  return {};
-}
-
-bool tuning_velocity_scores_equivalent(double score, double best_score) {
-  return std::isfinite(score) && std::isfinite(best_score) &&
-         score <= best_score * 1.05 + 1e-12;
-}
-
-bool tuning_stage_tie_break_less(TunerRankingStage stage, const TunerRankingSummary& left,
-                                 const TunerRankingSummary& right) {
-  if (stage == TunerRankingStage::Velocity &&
-      left.velocity_gain_per_s != right.velocity_gain_per_s) {
-    return left.velocity_gain_per_s < right.velocity_gain_per_s;
-  }
-  return left.score < right.score;
-}
-
-std::string tuning_metrics_csv_header() {
-  return "peak_pitch_deg,peak_rate_dps,pitch_iae_deg_s,velocity_iae_sps_s,arrest_time_s,"
-         "settling_time_s,command_rms_sps,command_total_variation_sps,saturation_time_s,"
-         "max_continuous_saturation_s,command_near_rail_time_s,"
-         "outer_acceleration_limited_time_s,outer_pitch_target_limited_time_s,rebound_ratio,"
-         "rebound_velocity_mps,release_distance_m,drive_tracking_mae_sps,stop_speed_rms_sps,"
-         "final_velocity_mean_sps,final_velocity_mean_mps,velocity_feedback_mae_mps,"
-         "velocity_feedback_bias_mps,velocity_feedback_rms_mps,"
-         "mechanical_velocity_target_iae_m_s,mechanical_velocity_late_error_mps,"
-         "mechanical_velocity_peak_mps,mechanical_velocity_direction_fraction,"
-         "mechanical_velocity_target_fraction,mechanical_velocity_hold_user_mean_mps,"
-         "mechanical_velocity_hold_reference_mean_mps,mechanical_velocity_hold_actual_mean_mps,"
-         "mechanical_velocity_hold_abs_error_mps,mechanical_velocity_hold_direction_fraction,"
-         "mechanical_velocity_hold_target_fraction,mechanical_velocity_hold_duration_s,"
-         "active_command_start_s,active_command_end_s,signed_distance_m,reference_distance_m,"
-         "distance_tracking_fraction,active_mean_reference_velocity_mps,"
-         "active_mean_mechanical_velocity_mps,active_peak_mechanical_velocity_mps,"
-         "active_final_mechanical_velocity_mps,active_mean_a_ref_mps2,active_mean_a_p_mps2,"
-         "active_mean_a_i_mps2,active_peak_a_ref_mps2,active_peak_a_p_mps2,"
-         "active_peak_a_i_mps2,active_distance_valid,"
-         "drive_pitch_peak_deg,outer_limit_fraction,"
-         "slew_active_fraction,requested_applied_error_rms_sps,"
-         "requested_applied_error_p95_sps,requested_applied_error_peak_sps,"
-         "requested_command_delta_p95_sps,requested_command_delta_p99_sps,"
-         "requested_command_delta_peak_sps,pitch_error_command_delta_p95_sps,"
-         "pitch_error_command_delta_p99_sps,pitch_error_command_delta_peak_sps,"
-         "pitch_rate_command_delta_p95_sps,pitch_rate_command_delta_p99_sps,"
-         "pitch_rate_command_delta_peak_sps,pitch_accel_command_delta_p95_sps,"
-         "pitch_accel_command_delta_p99_sps,pitch_accel_command_delta_peak_sps,"
-         "pitch_target_command_delta_p95_sps,pitch_target_command_delta_p99_sps,"
-         "pitch_target_command_delta_peak_sps,integrated_slew_excess_sps,"
-         "longest_slew_limited_interval_s,"
-         "growing_oscillation,settled,safe";
-}
-
-std::string tuning_metrics_csv_row(const ScenarioMetrics& m) {
-  std::ostringstream output;
-  output << std::setprecision(12) << m.peak_pitch_deg << ',' << m.peak_rate_dps << ','
-         << m.pitch_iae_deg_s << ',' << m.velocity_iae_sps_s << ',' << m.arrest_time_s << ','
-         << m.settling_time_s << ',' << m.command_rms_sps << ',' << m.command_total_variation_sps
-         << ',' << m.saturation_time_s << ',' << m.max_continuous_saturation_s << ','
-         << m.command_near_rail_time_s << ',' << m.outer_acceleration_limited_time_s << ','
-         << m.outer_pitch_target_limited_time_s << ',' << m.rebound_ratio << ','
-         << m.rebound_velocity_mps << ',' << m.release_distance_m << ','
-         << m.drive_tracking_mae_sps << ',' << m.stop_speed_rms_sps << ','
-         << m.final_velocity_mean_sps << ',' << m.final_velocity_mean_mps << ','
-         << m.velocity_feedback_mae_mps << ',' << m.velocity_feedback_bias_mps << ','
-         << m.velocity_feedback_rms_mps << ',' << m.mechanical_velocity_target_iae_m_s << ','
-         << m.mechanical_velocity_late_error_mps << ',' << m.mechanical_velocity_peak_mps << ','
-         << m.mechanical_velocity_direction_fraction << ','
-         << m.mechanical_velocity_target_fraction << ','
-         << m.mechanical_velocity_hold_user_mean_mps << ','
-         << m.mechanical_velocity_hold_reference_mean_mps << ','
-         << m.mechanical_velocity_hold_actual_mean_mps << ','
-         << m.mechanical_velocity_hold_abs_error_mps << ','
-         << m.mechanical_velocity_hold_direction_fraction << ','
-         << m.mechanical_velocity_hold_target_fraction << ','
-         << m.mechanical_velocity_hold_duration_s << ',' << m.active_command_start_s << ','
-         << m.active_command_end_s << ',' << m.signed_distance_m << ','
-         << m.reference_distance_m << ',' << m.distance_tracking_fraction << ','
-         << m.active_mean_reference_velocity_mps << ','
-         << m.active_mean_mechanical_velocity_mps << ','
-         << m.active_peak_mechanical_velocity_mps << ','
-         << m.active_final_mechanical_velocity_mps << ',' << m.active_mean_a_ref_mps2 << ','
-         << m.active_mean_a_p_mps2 << ',' << m.active_mean_a_i_mps2 << ','
-         << m.active_peak_a_ref_mps2 << ',' << m.active_peak_a_p_mps2 << ','
-         << m.active_peak_a_i_mps2 << ',' << m.active_distance_valid << ','
-         << m.drive_pitch_peak_deg << ',' << m.outer_limit_fraction << ','
-         << m.slew_active_fraction << ',' << m.requested_applied_error_rms_sps << ','
-         << m.requested_applied_error_p95_sps << ',' << m.requested_applied_error_peak_sps << ','
-         << m.requested_command_delta_p95_sps << ',' << m.requested_command_delta_p99_sps << ','
-         << m.requested_command_delta_peak_sps << ','
-         << m.pitch_error_command_delta_p95_sps << ','
-         << m.pitch_error_command_delta_p99_sps << ','
-         << m.pitch_error_command_delta_peak_sps << ','
-         << m.pitch_rate_command_delta_p95_sps << ','
-         << m.pitch_rate_command_delta_p99_sps << ','
-         << m.pitch_rate_command_delta_peak_sps << ','
-         << m.pitch_accel_command_delta_p95_sps << ','
-         << m.pitch_accel_command_delta_p99_sps << ','
-         << m.pitch_accel_command_delta_peak_sps << ','
-         << m.pitch_target_command_delta_p95_sps << ','
-         << m.pitch_target_command_delta_p99_sps << ','
-         << m.pitch_target_command_delta_peak_sps << ','
-         << m.integrated_slew_excess_sps << ','
-         << m.longest_slew_limited_interval_s << ','
-         << m.growing_oscillation << ',' << m.settled << ','
-         << m.safe;
-  return output.str();
 }

@@ -25,8 +25,8 @@ from tools.telemetry_analysis.stepper_geometry import METERS_PER_STEP, WHEEL_RAD
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_HEADER = REPO_ROOT / "src/services/main/config.h"
-SIMULATOR_HEADER = REPO_ROOT / "tests/simulator/balancer_simulator.h"
-SIMULATOR_SOURCE = REPO_ROOT / "tests/simulator/balancer_simulator.cpp"
+SIMULATOR_HEADER = REPO_ROOT / "tests/simulator/plant/balancer_simulator.h"
+SIMULATOR_SOURCE = REPO_ROOT / "tests/simulator/plant/balancer_simulator.cpp"
 
 _NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 _FALLBACKS = {
@@ -200,15 +200,14 @@ def _stable_index(
     start: int,
     end: int,
     brace: np.ndarray | None,
-    pitch: np.ndarray | None,
+    lean: np.ndarray | None,
     rate: np.ndarray | None,
     velocity: np.ndarray | None,
     applied: np.ndarray | None,
 ) -> int | None:
     """Find one second of quiet, unbraced, fault-free recovery.
 
-    This is deliberately a descriptive event definition, not a simulator
-    assertion: |pitch| <= 3 deg, |pitch rate| <= 20 deg/s, |velocity| <=
+    The limits are |lean from equilibrium| <= 3 deg, |pitch rate| <= 20 deg/s, |velocity| <=
     0.02 m/s, and |post-slew common command| <= 1000 SPS.
     """
     faults = _column(frame, "controller_fault_flags")
@@ -216,9 +215,9 @@ def _stable_index(
     stable = np.ones(len(frame), dtype=bool)
     if brace is not None:
         stable &= brace < 0.5
-    if pitch is None or rate is None or velocity is None or applied is None:
+    if lean is None or rate is None or velocity is None or applied is None:
         return None
-    stable &= np.abs(pitch) <= 3.0
+    stable &= np.abs(lean) <= 3.0
     stable &= np.abs(rate) <= 20.0
     stable &= np.abs(velocity) <= 0.02
     stable &= np.abs(applied) <= 1000.0
@@ -323,6 +322,7 @@ def analyze_recovery(
     label: str | None = None,
     constants: dict[str, float] | None = None,
     pid_values: dict[str, float] | None = None,
+    equilibrium_deg: float | None = None,
 ) -> dict[str, Any]:
     """Analyze one canonical recovery frame and return a JSON-ready summary."""
     metadata = metadata or {}
@@ -379,7 +379,13 @@ def analyze_recovery(
         contact_after_release = _first_index(brace >= 0.5, release_index + 1)
 
     provisional_end = contact_after_release if contact_after_release is not None else len(data) - 1
-    stable_index = _stable_index(data, time, enable_index, provisional_end, brace, pitch, rate, velocity, applied)
+    # Prefer the plant's known equilibrium. On hardware use the manual calibration.
+    # Keep physical brace angles and upright crossings in the body frame.
+    equilibrium = equilibrium_deg if equilibrium_deg is not None else _column(data, "fixed_com_trim_deg")
+    if equilibrium is None:
+        equilibrium = pid_values.get("fixed_com_trim_deg", 0.0)
+    lean = None if pitch is None else (pitch - equilibrium + 180.0) % 360.0 - 180.0
+    stable_index = _stable_index(data, time, enable_index, provisional_end, brace, lean, rate, velocity, applied)
     end_index = stable_index if stable_index is not None else provisional_end
 
     angle = _infer_brace_angle(data, metadata, brace_angle_deg)

@@ -192,8 +192,11 @@ Gap events retain the existing `udp_receive_pause`, `telemetry_packet_gap`, and 
 event names. Their JSON data now includes `classification`, `sender_time_gap_s`, sequence deltas,
 and packet/loop gap counts. Classifications are `receiver_or_network_pause`,
 `sender_control_dispatch_pause`, `packet_or_transport_gap`, `loop_without_packet_gap`, or
-`receiver_and_sender_gap`. A `telemetry_run_reset` event records a sender run boundary and is not
-counted as a freeze.
+`receiver_and_sender_gap`. When sender metadata is present across a sequence jump, `sender_gap`
+compares `sender_time_gap_s` against the expected duration from the run's median single-step
+sender interval so cadence-consistent packet loss is classified as `packet_or_transport_gap` (or
+`receiver_or_network_pause` when receive time also paused) rather than a sender dispatch pause. A
+`telemetry_run_reset` event records a sender run boundary and is not counted as a freeze.
 
 For a live experiment, use these meanings rather than `connection_state` as an online boolean:
 
@@ -230,7 +233,7 @@ durations, and the latest sample age; it is not an always-on status readout.
     "adaptive_com_trim_gain_deg_per_mps_s": 0.0,
     "adaptive_com_trim_limit_deg": 4.0,
     "turn_max_sps": 1600.0,
-    "balance_max_sps": 16000.0,
+    "balance_max_sps": 48000.0,
     "planner_max_acceleration_mps2": 0.25,
     "planner_max_deceleration_mps2": 0.25,
     "planner_max_jerk_mps3": 1.0,
@@ -243,9 +246,10 @@ durations, and the latest sample age; it is not an always-on status readout.
 
 The values must be numeric and finite. The server rejects unknown or missing fields, negative values
 where non-negative values are required, non-positive required limits, `outer_pitch_limit_deg`
-above 90°, invalid adaptive-trim enable values, and `turn_max_sps` or `balance_max_sps` above
-the current verified-1/32 limit of `16000`. `drive_max_velocity_mps` must also preserve the
-configured 25%-of-available-SPS nominal recovery headroom.
+above `45°` (`MAX_MOTION_PITCH_SETPOINT_DEG`), non-zero `adaptive_com_trim_enabled`, and
+`turn_max_sps` or `balance_max_sps` above `64000` (`MAX_STEP_RATE_SPS`).
+`drive_max_velocity_mps` must also preserve the configured 85%-of-available-SPS ceiling (leaving 15% plus `turn_max_sps` balance headroom)
+headroom.
 
 The immediate response reports `request_id`, `sent`, and `pending`. Delivery and validation on the
 Pi are asynchronous. The eventual `pid_status` in a `status` SSE event, or `last_status` from

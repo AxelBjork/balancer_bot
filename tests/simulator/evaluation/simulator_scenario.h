@@ -2,10 +2,12 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
-#include "simulator/simulator_config.h"
+#include "messages/balancer_msgs.h"
+#include "simulator/plant/simulator_config.h"
 
 enum class SimulatorDisturbanceKind : uint8_t {
   Step = 0,
@@ -23,25 +25,38 @@ struct SimulatorDisturbance {
   double com_bias_rad_end = 0.0;
 };
 
-struct SimulatorJoySegment {
-  double start_s = 0.0;
-  double duration_s = 0.0;
-  double forward = 0.0;
-  double turn = 0.0;
-  double forward_end = 0.0;
-  double turn_end = 0.0;
-};
+inline SimulatorDisturbance to_scenario_disturbance(const ipc::SimDisturbancePayload& wire) {
+  SimulatorDisturbanceKind kind = SimulatorDisturbanceKind::Step;
+  if (wire.kind == ipc::kSimDisturbanceRamp) kind = SimulatorDisturbanceKind::Ramp;
+  if (wire.kind == ipc::kSimDisturbanceHoldBias) kind = SimulatorDisturbanceKind::HoldBias;
+  return {
+      .kind = kind,
+      .start_s = wire.start_s,
+      .duration_s = wire.duration_s,
+      .force_n = wire.force_n,
+      .com_bias_rad = wire.com_bias_rad,
+      .force_n_end = wire.force_n_end,
+      .com_bias_rad_end = wire.com_bias_rad_end,
+  };
+}
 
-struct SimulatorBraceRestEvent {
-  double start_s = 0.0;
-  double pitch_deg = 67.0;
-};
+using SimulatorJoySegment = ipc::SimJoySegmentPayload;
+using SimulatorBraceRestEvent = ipc::SimBraceRestEventPayload;
 
 struct SimulatorInputs {
   std::vector<SimulatorDisturbance> disturbances;
   std::vector<SimulatorJoySegment> joy_segments;
   // Place the running plant on the brace without resetting the controller.
   std::vector<SimulatorBraceRestEvent> brace_rest_events;
+};
+
+struct SimulatorGyroTone {
+  double frequency_hz = 0.0;
+  double amplitude_rad_s = 0.0;  // Peak, before quantization and filtering.
+  double start_s = 0.0;
+  double end_s = std::numeric_limits<double>::infinity();
+  double phase_rad = 0.0;
+  double fade_s = 0.0;  // Raised cosine at each edge of a burst.
 };
 
 struct SimulatorImuConfig {
@@ -57,8 +72,7 @@ struct SimulatorImuConfig {
   double timestamp_jitter_us = 0.0;
   double sample_loss_rate = 0.0;
   // Offline pitch-axis sensitivity fixture.
-  double gyro_pitch_disturbance_frequency_hz = 0.0;
-  double gyro_pitch_disturbance_amplitude_rad_s = 0.0;
+  std::vector<SimulatorGyroTone> pitch_tones;
 };
 
 // Perturb only the feedback delivered to control. Physical STEP counts

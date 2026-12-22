@@ -7,8 +7,8 @@
 #include <string_view>
 
 #include "services/main/config.h"
-#include "simulator/simulator_runner.h"
-#include "simulator/simulator_timeline.h"
+#include "simulator/evaluation/simulator_runner.h"
+#include "simulator/runtime/simulator_timeline.h"
 
 namespace {
 double number(const char* argument) {
@@ -20,10 +20,10 @@ double number(const char* argument) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-  if (argc != 15) {
+  if (argc != 15 && argc != 17) {
     std::cerr << "Use tools/benchmark_simulator.py (PID CSV mode velocity COM_deg force_N "
                  "push_s duration_s release_s brace_deg runup_sps drive_cap_mps "
-                 "traction_coefficient actuator_ramp_mps2)\n";
+                 "traction_coefficient actuator_ramp_mps2 [gyro_hz gyro_rms_dps])\n";
     return 2;
   }
   ConfigPid::load(argv[1]);
@@ -33,7 +33,7 @@ int main(int argc, char** argv) try {
   const double sign = std::copysign(1.0, velocity);
   SimulatorScenario scenario;
   scenario.plant.profile = PhysicsProfile::StepperPhaseElectrical;
-  scenario.plant.com_angle_offset_rad = number(argv[5]) * M_PI / 180.0;
+  scenario.plant.com_angle_offset_rad = units::deg_to_rad(number(argv[5]));
   const double force = number(argv[6]);
   if (force != 0.0) {
     scenario.inputs.disturbances.push_back(
@@ -46,6 +46,24 @@ int main(int argc, char** argv) try {
   const double drive_cap = number(argv[12]);
   const double traction = number(argv[13]);
   const double ramp_rate = number(argv[14]);
+  if (argc == 17) {
+    const double hz = number(argv[15]);
+    const double rms_dps = number(argv[16]);
+    // Keep the tone observable on the 400 Hz benchmark timeline.
+    if (hz < 0 || hz >= Config::control_hz / 2.0 || rms_dps < 0 ||
+        (hz == 0) != (rms_dps == 0) || release <= 2.0) {
+      throw std::invalid_argument("Invalid gyro tone frequency or RMS");
+    }
+    if (drive_cap != 0 || speed > ConfigPid::values.drive_max_velocity_mps) {
+      throw std::invalid_argument("Vibration cases must use the configured drive range");
+    }
+    scenario.imu.pitch_tones.push_back({
+        .frequency_hz = hz,
+        .amplitude_rad_s = units::deg_to_rad(std::sqrt(2.0) * rms_dps),
+        .start_s = 2.0,
+        .end_s = release,
+    });
+  }
   if (scenario.duration_s <= 0 || scenario.duration_s > 60 || speed > 2.0 || release < 0 ||
       release > scenario.duration_s || runup < 0 || runup > kMaxSps || traction <= 0 ||
       ramp_rate < 0 || drive_cap < 0 || drive_cap > 1.5) {

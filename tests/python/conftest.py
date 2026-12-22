@@ -26,27 +26,6 @@ from udp_client import UdpClient
 from tests.python.support.behavioral_diagnostics import artifact_metrics
 
 
-# These are model-specific behavioral gaps, not a blanket exemption for the
-# electrical plant.  Keep the reasons next to the collection hook so strict
-# xfails remain visible in the pytest output and become failures when the
-# corresponding behavior is recovered.
-_BEHAVIORAL_XFAILS = (
-    (
-        "test_simple_behavioral_scenarios[stepper_phase_electrical-2001-",
-        "StepperPhaseElectrical noisy 2 N push reaches the configured balance rail and fallover boundary before recovery",
-    ),
-)
-
-
-def pytest_collection_modifyitems(config, items):
-    del config
-    for item in items:
-        for node_fragment, reason in _BEHAVIORAL_XFAILS:
-            if node_fragment in item.nodeid:
-                item.add_marker(pytest.mark.xfail(strict=True, reason=reason))
-                break
-
-
 _BEHAVIORAL_REPORTS = {}
 
 
@@ -66,6 +45,15 @@ def pytest_sessionstart(session):
             shutil.rmtree(candidate)
     for name in ("simulator_behavioral_matrix.json", "simulator_behavioral_matrix.md"):
         (root / name).unlink(missing_ok=True)
+    # Generate a centered variant of root pid.conf (fixed_com_trim_deg = 0) so
+    # symmetric simulator suites stay independent of per-assembly hardware trim.
+    root.mkdir(parents=True, exist_ok=True)
+    src_lines = (_REPO_ROOT / "pid.conf").read_text(encoding="utf-8").splitlines()
+    centered_lines = [
+        "fixed_com_trim_deg = 0" if line.lstrip().startswith("fixed_com_trim_deg") else line
+        for line in src_lines
+    ]
+    (root / "centered.pid.conf").write_text("\n".join(centered_lines) + "\n", encoding="utf-8")
 
 
 def pytest_runtest_logreport(report):

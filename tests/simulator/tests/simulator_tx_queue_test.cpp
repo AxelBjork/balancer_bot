@@ -6,7 +6,7 @@
 #include <mutex>
 #include <vector>
 
-#include "simulator/simulator_tx_queue.h"
+#include "simulator/runtime/simulator_tx_queue.h"
 
 namespace {
 

@@ -11,16 +11,25 @@ namespace {
 using Settings = ImuPitchEstimator::Settings;
 using TimePoint = ImuPitchEstimator::TimePoint;
 
-// Locked inner-loop vibration rejection. These are deliberately IMU
-// implementation details rather than live PID/configuration parameters: the
-// controller should always receive the same conditioned pitch-rate signal.
-constexpr std::array<ImuPitchEstimator::Settings::GyroNotch, 2>
-    kProductionGyroNotches{{
-        {.center_hz = Config::imu_gyro_notch_1_center_hz,
-         .bandwidth_hz = Config::imu_gyro_notch_1_bandwidth_hz},
-        {.center_hz = Config::imu_gyro_notch_2_center_hz,
-         .bandwidth_hz = Config::imu_gyro_notch_2_bandwidth_hz},
-    }};
+double wrap_angle_rad(double angle_rad) {
+  return std::remainder(angle_rad, 2.0 * units::kPi);
+}
+
+struct PitchPlaneFloatSample {
+  float acc_x;
+  float acc_z;
+  float gyro_y;
+  bool finite;
+};
+
+PitchPlaneFloatSample to_float_pitch_plane(const ImuPitchEstimator::Acc3& acc,
+                                           const ImuPitchEstimator::Gyr3& gyr) {
+  const float acc_x = static_cast<float>(acc[0]);
+  const float acc_z = static_cast<float>(acc[2]);
+  const float gyro_y = static_cast<float>(gyr[1]);
+  return {acc_x, acc_z, gyro_y,
+          std::isfinite(acc_x) && std::isfinite(acc_z) && std::isfinite(gyro_y)};
+}
 
 double seconds_between(TimePoint newer, TimePoint older) {
   return std::chrono::duration<double>(newer - older).count();
@@ -37,7 +46,7 @@ void validate_settings(const Settings& settings) {
       !valid_cutoff(settings.attitude_correction_hz, settings.sample_hz) ||
       !std::isfinite(settings.gravity_innovation_limit_rad) ||
       settings.gravity_innovation_limit_rad <= 0.0 ||
-      settings.gravity_innovation_limit_rad >= M_PI ||
+      settings.gravity_innovation_limit_rad >= units::kPi ||
       !std::isfinite(settings.max_sample_gap_periods) ||
       settings.max_sample_gap_periods <= 1.0 || !std::isfinite(settings.imu_height_m) ||
       settings.imu_height_m < 0.0 ||
@@ -104,7 +113,7 @@ ImuPitchEstimator::Settings ImuPitchEstimator::Settings::production() {
       .gyro_derivative_lpf_hz = Config::imu_gyro_derivative_lpf_hz,
       .attitude_correction_hz = Config::imu_attitude_correction_hz,
       .gravity_innovation_limit_rad = Config::imu_gravity_innovation_limit_rad,
-      .gyro_notches = kProductionGyroNotches,
+      .gyro_notches = Config::imu_gyro_notches,
       .max_sample_gap_periods = Config::imu_max_sample_gap_periods,
       .imu_height_m = Config::imu_height_m,
       .specific_force_min_mps2 = Config::imu_specific_force_min_mps2,
@@ -123,7 +132,7 @@ ImuPitchEstimator::ImuPitchEstimator(Settings settings)
       accel_z_lpf_(static_cast<float>(settings.sample_hz),
                    static_cast<float>(settings.accel_lpf_hz)),
       gyro_derivative_time_constant_s_(static_cast<float>(
-          1.0 / (2.0 * M_PI * settings.gyro_derivative_lpf_hz))) {
+          1.0 / (2.0 * units::kPi * settings.gyro_derivative_lpf_hz))) {
   validate_settings(settings_);
   for (std::size_t index = 0; index < settings_.gyro_notches.size(); ++index) {
     const auto& notch = settings_.gyro_notches[index];
@@ -146,6 +155,7 @@ ImuPitchEstimator::ImuPitchEstimator(Settings settings)
 
 ImuPitchEstimate ImuPitchEstimator::push_sample(const Acc3& acc, const Gyr3& gyr,
                                                 TimePoint ts) {
+  // 1. Validate sample finiteness, initialization, and timestamp monotonicity.
   ImuPitchEstimate invalid;
   invalid.sample.t = ts;
   if (!finite3(acc) || !finite3(gyr)) {
@@ -169,41 +179,40 @@ ImuPitchEstimate ImuPitchEstimator::push_sample(const Acc3& acc, const Gyr3& gyr
     return seed(acc, gyr, ts);
   }
 
-  const float acc_x = static_cast<float>(acc[0]);
-  const float acc_z = static_cast<float>(acc[2]);
-  const float gyro_y = static_cast<float>(gyr[1]);
-  if (!std::isfinite(acc_x) || !std::isfinite(acc_z) || !std::isfinite(gyro_y)) {
+  const auto sample = to_float_pitch_plane(acc, gyr);
+  if (!sample.finite) {
     reset();
     return invalid;
   }
 
-  const double filtered_acc_x = accel_x_lpf_.apply(acc_x);
-  const double filtered_acc_z = accel_z_lpf_.apply(acc_z);
-  const float lower_notched_gyro_y = gyro_y_notches_[0].apply(gyro_y);
-  const float notched_gyro_y = gyro_y_notches_[1].apply(lower_notched_gyro_y);
-  const double filtered_gyro_y = notched_gyro_y;
+  // 2. Condition accelerometer, gyro rate, and gyro derivative.
+  const double filtered_acc_x = accel_x_lpf_.apply(sample.acc_x);
+  const double filtered_acc_z = accel_z_lpf_.apply(sample.acc_z);
+  float filtered_gyro_y = sample.gyro_y;
+  for (auto& notch : gyro_y_notches_) {
+    filtered_gyro_y = notch.apply(filtered_gyro_y);
+  }
   gyro_y_derivative_.setParameters(
       static_cast<float>(dt_s),
       gyro_derivative_time_constant_s_);
-  const double filtered_gyro_accel =
-      gyro_y_derivative_.update(static_cast<float>(filtered_gyro_y));
+  const double filtered_gyro_accel = gyro_y_derivative_.update(filtered_gyro_y);
   last_timestamp_ = ts;
 
+  // 3. Solve full-circle gravity pitch (rejecting invalid specific force).
   auto result = make_estimate(filtered_acc_x, filtered_acc_z, filtered_gyro_y,
                               filtered_gyro_accel, gyr[2], ts);
   if (!result.valid) return result;
 
+  // 4. Complementary fusion: predict with gyro, apply bounded gravity correction.
   const double predicted_pitch =
-      std::remainder(pitch_rad_ + filtered_gyro_y * dt_s, 2.0 * M_PI);
-  const double gravity_innovation =
-      std::remainder(result.sample.angle_rad - predicted_pitch, 2.0 * M_PI);
+      wrap_angle_rad(pitch_rad_ + static_cast<double>(filtered_gyro_y) * dt_s);
+  const double gravity_innovation = wrap_angle_rad(result.sample.angle_rad - predicted_pitch);
   const double bounded_innovation =
       std::clamp(gravity_innovation, -settings_.gravity_innovation_limit_rad,
                  settings_.gravity_innovation_limit_rad);
   const double gravity_gain =
-      1.0 - std::exp(-2.0 * M_PI * settings_.attitude_correction_hz * dt_s);
-  pitch_rad_ = std::remainder(predicted_pitch + gravity_gain * bounded_innovation,
-                              2.0 * M_PI);
+      1.0 - std::exp(-2.0 * units::kPi * settings_.attitude_correction_hz * dt_s);
+  pitch_rad_ = wrap_angle_rad(predicted_pitch + gravity_gain * bounded_innovation);
   result.sample.angle_rad = pitch_rad_;
   return result;
 }
@@ -212,14 +221,13 @@ void ImuPitchEstimator::reset() {
   initialized_ = false;
   last_timestamp_ = {};
   pitch_rad_ = 0.0;
-  gyro_y_notches_[0].reset();
-  gyro_y_notches_[1].reset();
+  for (auto& notch : gyro_y_notches_) notch.reset();
   gyro_y_derivative_.reset(0.0f);
 }
 
 void ImuPitchEstimator::set_initial_pitch_for_simulation(double pitch_rad) {
   if (std::isfinite(pitch_rad)) {
-    initial_pitch_override_rad_ = std::remainder(pitch_rad, 2.0 * M_PI);
+    initial_pitch_override_rad_ = wrap_angle_rad(pitch_rad);
   } else {
     initial_pitch_override_rad_.reset();
   }
@@ -235,19 +243,16 @@ ImuPitchEstimate ImuPitchEstimator::seed(const Acc3& acc, const Gyr3& gyr,
   ImuPitchEstimate invalid;
   invalid.sample.t = ts;
 
-  const float acc_x = static_cast<float>(acc[0]);
-  const float acc_z = static_cast<float>(acc[2]);
-  const float gyro_y = static_cast<float>(gyr[1]);
-  if (!std::isfinite(acc_x) || !std::isfinite(acc_z) || !std::isfinite(gyro_y)) {
+  const auto sample = to_float_pitch_plane(acc, gyr);
+  if (!sample.finite) {
     reset();
     return invalid;
   }
 
-  const double filtered_acc_x = accel_x_lpf_.reset(acc_x);
-  const double filtered_acc_z = accel_z_lpf_.reset(acc_z);
-  gyro_y_notches_[0].reset(gyro_y);
-  gyro_y_notches_[1].reset(gyro_y);
-  const float filtered_gyro_y = gyro_y;
+  const double filtered_acc_x = accel_x_lpf_.reset(sample.acc_x);
+  const double filtered_acc_z = accel_z_lpf_.reset(sample.acc_z);
+  for (auto& notch : gyro_y_notches_) notch.reset(sample.gyro_y);
+  const float filtered_gyro_y = sample.gyro_y;
   gyro_y_derivative_.setParameters(
       static_cast<float>(1.0 / settings_.sample_hz),
       gyro_derivative_time_constant_s_);

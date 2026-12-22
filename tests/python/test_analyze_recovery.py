@@ -71,3 +71,19 @@ def test_recovery_analyzer_derives_torque_and_recovery_events() -> None:
         5.0 * 0.0412,
     )
     assert summary["outcome"]["stabilized"]
+
+
+def test_recovery_settles_about_signed_equilibrium() -> None:
+    for trim in (-3.0, 3.0):
+        frame = pd.DataFrame({
+            "t_sec": np.arange(0.0, 2.0, 0.1),
+            "plant_pitch_deg": trim + math.copysign(0.4, trim),
+            "plant_pitch_rate_dps": 0.0,
+            "plant_velocity_mps": 0.0,
+            "u_sps": 0.0,
+            "fixed_com_trim_deg": trim,
+        })
+        assert analyze_recovery(frame)["outcome"]["stabilized"]
+        assert not analyze_recovery(frame, equilibrium_deg=0.0)["outcome"]["stabilized"]
+        offline = frame.drop(columns="fixed_com_trim_deg")
+        assert analyze_recovery(offline, equilibrium_deg=trim)["outcome"]["stabilized"]

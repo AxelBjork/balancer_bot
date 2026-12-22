@@ -1,10 +1,13 @@
 #pragma once
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
 
+#include "balancer_msgs.h"
 #include "config_pid_values.h"
+#include "services/control/controller_state.h"
 
 // ---- IMU sample (from ISM330DHCX conditioning) ----
 // angle_rad: bounded gyro/gravity pitch (+ forward), gyro_rad_s: filtered pitch rate used by control.
@@ -17,10 +20,7 @@ struct ImuSample {
 };
 
 // ---- Joystick command (forward/turn normalized to [-1, 1]) ----
-struct JoyCmd {
-  double forward;  // + forward speed command
-  double turn;     // + left faster, right slower (CCW yaw)
-};
+using JoyCmd = ipc::JoystickCommandPayload;
 
 enum ControllerFaultFlag : uint32_t {
   ControllerFaultNone = 0,
@@ -53,140 +53,73 @@ enum ActuatorSaturationFlag : uint32_t {
   ActuatorSaturationRightSlew = 1u << 1,
 };
 
-// Legacy COM learning diagnostics for archived telemetry. New samples
-// leave the learning flags and reason at zero.
-enum ComTrimLearningBlockReason : uint8_t {
-  ComTrimLearningBlockNone = 0,
-  ComTrimLearningBlockCommand = 1,
-  ComTrimLearningBlockNominalAcceleration = 2,
-  ComTrimLearningBlockPreviousControllerSaturation = 3,
-  ComTrimLearningBlockPitchSetpointSaturation = 4,
-  // Legacy value retained so older telemetry captures remain decodable. The
-  // explicit state-feedback controller has no rate-setpoint stage.
-  ComTrimLearningBlockLegacyRateSetpointSaturation = 5,
-  ComTrimLearningBlockMoving = 6,
-  ComTrimLearningBlockQuietDwell = 7,
-  ComTrimLearningBlockBalanceSaturation = 8,
-  // Value 9 remains reserved for compatibility with older diagnostic captures.
-  ComTrimLearningBlockFault = 10,
-  // The velocity loop requested more pitch than its dedicated authority limit.
-  ComTrimLearningBlockVelocityAuthorityLimited = 11,
-};
-
-// ---- Telemetry (controller diagnostics) ----
-struct Telemetry {
+// ---- Telemetry (controller diagnostics, grouped by loop stage) ----
+struct TelemetryTiming {
   double t_sec{};
   double age_ms{};
-  double pitch_deg{};
-  double pitch_rate_dps{};
-  double filtered_pitch_rate_dps{};
-  double u_sps{};     // wheel command [steps/s]
-  double turn_sps{};  // differential steering command [steps/s]
-  // Deprecated compatibility diagnostics.  New analysis must use the
-  // canonical SI fields below; these remain only for decoding old captures.
-  double nominal_acceleration_mps2{};
-  double raw_completed_velocity_sps{};
-  double corrected_axle_velocity_sps{};
-  double velocity_control_sps{};
-  double velocity_damping_acceleration_mps2{};
-  double com_trim_deg{};
-  double user_velocity_mps{};
-  double reference_velocity_mps{};
-  // The reference after the same observer/control filtering used for the
-  // measured velocity. reference_velocity_mps remains the raw planner state.
-  double velocity_feedback_reference_mps{};
-  double reference_acceleration_mps2{};
-  double velocity_feedback_estimate_mps{};
-  double velocity_error_mps{};
-  double velocity_feedback_acceleration_mps2{};
-  double acceleration_raw_mps2{};
-  double acceleration_cmd_mps2{};
-  double drive_pitch_target_deg{};
-  double fixed_com_trim_deg{};
-  bool velocity_feedback_valid{};
-  bool velocity_feedback_active{};
-  bool outer_acceleration_limited{};
-  bool outer_pitch_target_limited{};
-  double active_drive_max_velocity_mps{};
-  double active_drive_max_acceleration_mps2{};
-  double active_drive_max_deceleration_mps2{};
-  double active_velocity_gain_per_s{};
-  double active_velocity_feedback_cutoff_hz{};
-  double active_outer_pitch_limit_deg{};
-  double active_fixed_com_trim_deg{};
-  bool adaptive_com_trim_enabled{};
-  bool legacy_outer_fields_valid{};
-  // Revised planner/PI diagnostics. These are canonical for the v12 outer
-  // loop; the older damping and velocity-pitch aliases above remain zero.
-  double reference_jerk_mps3{};
-  double velocity_p_acceleration_mps2{};
-  double velocity_i_acceleration_mps2{};
-  double velocity_integral_state_mps_s{};
-  double final_pitch_target_deg{};
-  double active_planner_max_acceleration_mps2{};
-  double active_planner_max_deceleration_mps2{};
-  double active_planner_max_jerk_mps3{};
-  double active_velocity_i_gain_per_s2{};
-  double active_velocity_i_leak_time_s{};
-  double active_velocity_i_acceleration_limit_mps2{};
-  bool planner_acceleration_limited{};
-  bool planner_jerk_limited{};
-  bool velocity_integral_limited{};
-  bool velocity_anti_windup_active{};
-  // Compatibility aliases for in-process test harnesses. Wire payloads use
-  // the current telemetry names above.
-  double target_vel_sps{};
-  double vel_error{};
-  double vel_p_term_deg{};
-  double vel_i_term_deg{};
-  double measured_vel_sps{};
-  double pitch_error_deg{};
-  double pitch_sp_deg{};
-  bool command_saturated{};
+};
+
+using TelemetryAttitude = ipc::AttitudeTelemetryPayload;
+
+// Shared boundary projections so ControlService, SimulatorEngine, and
+// SimulatorService never duplicate unit conversions or field copying.
+inline ImuSample to_imu_sample(const ipc::ImuSamplePayload& p) {
+  return {
+      .angle_rad = p.pitch_rad,
+      .gyro_rad_s = p.pitch_rate_rad_s,
+      .pitch_accel_rad_s2 = p.pitch_accel_rad_s2,
+      .yaw_rate_z = p.gyr[2],
+      .t = std::chrono::steady_clock::time_point(std::chrono::microseconds(p.timestamp_us)),
+  };
+}
+
+inline ipc::ImuTelemetryPayload make_imu_telemetry(const ipc::ImuSamplePayload& p) {
+  return {
+      .raw_acc_pitch_deg = units::rad_to_deg(std::atan2(-p.acc[0], -p.acc[2])),
+      .fused_pitch_deg = p.estimate_valid ? units::rad_to_deg(p.pitch_rad) : 0.0,
+      .gyro_pitch_rate_dps = units::rad_to_deg(p.gyr[1]),
+      .filtered_pitch_rate_dps = p.estimate_valid ? units::rad_to_deg(p.pitch_rate_rad_s) : 0.0,
+  };
+}
+
+inline void apply_motor_targets(ipc::MotorTelemetryPayload& out, double left_sps,
+                                double right_sps, bool have_feedback) {
+  out.left_target_sps = left_sps;
+  out.right_target_sps = right_sps;
+  if (!have_feedback) {
+    out.left_slewed_sps = left_sps;
+    out.right_slewed_sps = right_sps;
+  }
+}
+
+inline void apply_motor_feedback(ipc::MotorTelemetryPayload& out,
+                                 const ipc::MotorFeedbackPayload& p) {
+  out.left_slewed_sps = p.left_slewed_sps;
+  out.right_slewed_sps = p.right_slewed_sps;
+  out.motor_update_dt_ms = p.update_dt_ms;
+  out.motor_feedback_age_ms = p.feedback_age_ms;
+  out.left_actual_steps = p.left_actual_steps;
+  out.right_actual_steps = p.right_actual_steps;
+  out.actuator_saturation_flags = p.actuator_saturation_flags;
+}
+
+struct TelemetryStatus {
   bool actuator_fault{};
-  uint32_t controller_fault_flags{};
-  uint32_t controller_saturation_flags{};
-  bool trim_learning_enabled{};
-  uint8_t trim_learning_block_reason{};
-  // Explicit attitude/contribution diagnostics for the production
-  // pitch/rate/acceleration state-feedback controller.
-  double pitch_feedback_sps{};
-  double pitch_rate_feedback_sps{};
-  double pitch_accel_feedback_sps{};
-  // In-process diagnostics for the composed common motor request. The
-  // existing wire payload remains append-only until this operating-point
-  // decomposition is needed by hardware telemetry.
-  double drive_feedforward_sps{};
-  double balance_correction_sps{};
-  double common_unclamped_sps{};
-  double velocity_pitch_target_deg{};
-  double balance_unclamped_sps{};
-  double active_pitch_gain_sps_per_rad{};
-  double active_pitch_rate_gain_sps_per_rad_s{};
-  double active_pitch_accel_gain_sps_per_rad_s2{};
-  double active_velocity_pitch_gain_rad_per_sps{};
-  double active_velocity_control_cutoff_hz{};
-  double active_velocity_observer_cutoff_hz{};
-  double active_com_trim_gain_deg_per_sps_s{};
-  double active_com_trim_limit_deg{};
-  double active_velocity_pitch_limit_deg{};
-  double active_accel_lpf_hz{};
-  double active_gyro_derivative_lpf_hz{};
-  uint64_t active_config_generation{};
-  // Outer-loop diagnostics. These fields make velocity authority and COM-trim
-  // acquisition state reconstructable from hardware telemetry.
-  double velocity_pitch_request_unclamped_deg{};
-  double velocity_pitch_request_limited_deg{};
-  bool velocity_authority_limited{};
-  double pitch_target_unclamped_deg{};
-  uint8_t pitch_target_limit_reason{};
-  bool trim_trusted{};
-  bool trim_learning_allowed{};
-  double trim_quiet_rate_rms_dps{};
-  double completed_step_acceleration_sps2{};
+  uint32_t fault_flags{};
 };
 
 using ConfigPidValues = ipc::ConfigPidValuesPayload;
+
+struct Telemetry {
+  TelemetryTiming timing{};
+  TelemetryAttitude attitude{};
+  VelocityReferenceState plan{};
+  VelocityLoop outer{};
+  MotorCommand command{};
+  TelemetryStatus status{};
+  ConfigPidValues active_pid{};
+  uint64_t active_config_generation{};
+};
 
 enum class ConfigPidValidationCode : uint8_t {
   Accepted = 0,

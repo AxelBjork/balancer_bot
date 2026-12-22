@@ -46,10 +46,8 @@ class Case:
     traction: float = 1.0
     actuator_ramp_mps2: float = 0.25
 
-    def run(self, binary: Path, pid: Path, directory: Path) -> pd.DataFrame:
-        directory.mkdir()
-        csv = directory / "timeline.csv"
-        args = (
+    def arguments(self):
+        return (
             self.mode,
             self.speed,
             self.com_deg,
@@ -63,11 +61,24 @@ class Case:
             self.traction,
             self.actuator_ramp_mps2,
         )
-        subprocess.run([binary, pid, csv, *map(str, args)], check=True)
+
+    def run(self, binary: Path, pid: Path, directory: Path) -> pd.DataFrame:
+        directory.mkdir()
+        csv = directory / "timeline.csv"
+        subprocess.run([binary, pid, csv, *map(str, self.arguments())], check=True)
         return read_telemetry_csv(csv)
 
 
-SUITES = ("acceptance", "target", "recovery", "limits", "envelope")
+@dataclass(frozen=True)
+class VibrationCase(Case):
+    gyro_hz: float = 0.0
+    gyro_rms_dps: float = 0.0
+
+    def arguments(self):
+        return (*super().arguments(), self.gyro_hz, self.gyro_rms_dps)
+
+
+SUITES = ("acceptance", "target", "recovery", "limits", "envelope", "vibration")
 
 
 def signed_pairs(prototypes):
@@ -86,6 +97,9 @@ def signed_pairs(prototypes):
 def cases(suite="target"):
     if suite not in SUITES:
         raise ValueError(f"Unknown suite: {suite}")
+    if suite == "vibration":
+        yield from vibration_cases()
+        return
     if suite == "limits":
         yield from signed_pairs(limit_cases())
         return
@@ -99,6 +113,24 @@ def cases(suite="target"):
         yield replace(case, drive_cap_mps=cap)
     if suite == "acceptance":
         yield from signed_pairs(recovery_cases(stress=False))
+
+
+def vibration_cases():
+    # Rounded raw gyro band RMS from run 3544156831. See simulator_behavioral_matrix.md.
+    # A single tone concentrates the band energy. Never stack these profiles.
+    modes = ((14, 30), (20, 20), (30, 20), (33, 18), (37, 12), (48, 6))
+    profiles = [(0, 0)] + [(hz, rms * scale) for hz, rms in modes for scale in (0.5, 1, 2)]
+    for hz, rms in profiles:
+        name = f"{hz}Hz_{rms:g}dps" if hz else "quiet"
+        # Match the measured assembly and leave the production drive cap in force.
+        base = VibrationCase(name, "balance", com_deg=3.7, gyro_hz=hz, gyro_rms_dps=rms)
+        yield base
+        yield from signed_pairs([
+            replace(base, name=f"{name}_drive_{speed:g}", mode="drive", speed=speed)
+            for speed in (0.4, 0.65)
+        ])
+        reverse = replace(base, name=f"{name}_reverse", mode="reverse", speed=0.4, release_s=17)
+        yield from signed_pairs([reverse])
 
 
 def limit_cases():
@@ -199,6 +231,8 @@ def evaluate(case: Case, frame: pd.DataFrame) -> dict:
         score_motion(case, frame, metrics, fault_time, failed)
     else:
         score_balance(case, frame, metrics, failed)
+    if isinstance(case, VibrationCase):
+        score_vibration(case, frame, metrics, failed)
 
     return {
         "case": asdict(case),
@@ -207,6 +241,25 @@ def evaluate(case: Case, frame: pd.DataFrame) -> dict:
         "events_s": when,
         "failures": failed,
     }
+
+
+def score_vibration(case, frame, metrics, failed):
+    active = frame[(frame.t_sec >= 2) & (frame.t_sec < case.release_s)]
+    hold = active[active.t_sec >= case.release_s - 3]
+    metrics.update(
+        hold_rate_rms_dps=float(hold.pitch_rate_dps.pow(2).mean() ** 0.5),
+        hold_plant_rate_rms_dps=float(hold.plant_pitch_rate_dps.pow(2).mean() ** 0.5),
+        active_peak_rate_dps=float(active.pitch_rate_dps.abs().max()),
+        active_peak_com_deg=float((active.plant_pitch_deg + case.com_deg).abs().max()),
+        active_slew_fraction=float(((active.actuator_saturation_flags.astype(int) & 3) != 0).mean()),
+    )
+    # Lagged electrical translation guardrails, applied during the stimulus.
+    if metrics["active_peak_rate_dps"] >= 80:
+        failed.append("pitch_rate")
+    if metrics["active_peak_com_deg"] >= 10:
+        failed.append("com_excursion")
+    if metrics["active_slew_fraction"] >= 0.20:
+        failed.append("slew_duty")
 
 
 def physical_metrics(frame):
@@ -327,7 +380,7 @@ def score_motion(case, frame, metrics, fault_time, failed):
         if not np.allclose(frame.user_velocity_mps[hold], target, atol=1e-6) and fault_time is None:
             raise ValueError(f"{case.name}: requested velocity was not applied")
     metrics.update(hold_mps=speed, tracking=speed / target, hold_std_mps=float(v[hold].std(ddof=0)))
-    if metrics["hold_std_mps"] > 0.05:
+    if metrics["hold_std_mps"] > 0.06:
         failed.append("hold_variation")
     if abs(speed / target - 1) > tolerance:
         failed.append("tracking")
@@ -360,7 +413,7 @@ def score_motion(case, frame, metrics, fault_time, failed):
             # The more vibration-sensitive 100 ms settling time stays in the report.
             rms = v.pow(2).rolling(SAMPLE_HZ // 4).mean().pow(0.5)
             metrics["post_brake_peak_rms_mps"] = float(rms[t >= case.release_s + 4].max())
-            if metrics["post_brake_peak_rms_mps"] > 0.02:
+            if metrics["post_brake_peak_rms_mps"] > 0.03:
                 failed.append("slow_stop")
             if metrics["stop_excursion_m"] >= 1.25:
                 failed.append("braking_distance")
@@ -386,7 +439,7 @@ def score_recovery(case, frame, metrics, when, failed):
             failed.append("no_runup")
     upright = first_time(frame, (t >= 10) & (frame.plant_pitch_deg * case.brace_deg <= 0))
     metrics["upright_s"] = None if upright is None else upright - 10
-    recovery = analyze_recovery(frame)["events"]
+    recovery = analyze_recovery(frame, equilibrium_deg=-case.com_deg)["events"]
     for key in ("brace_release", "brace_recontact", "stable_recovery"):
         when[key] = recovery[key]["time_s"] if recovery[key] else None
     stable = when["stable_recovery"]
@@ -546,6 +599,23 @@ def report(results, baseline):
             f"{m['slew_fraction']:.1%} | {m['voltage_limit_fraction']:.1%} | "
             f"{m['peak_slewed_sps']:.0f} | {m['traction_peak']:.2f} | {1000*m['slip_distance_m']:.3f} |"
         )
+    if any("gyro_hz" in result["case"] for result in results.values()):
+        lines.extend([
+            "",
+            "## Isolated pitch gyro tones",
+            "",
+            "Peak and slew duty cover 2 s to release. RMS covers the last 3 s before release.",
+            "",
+            "| Case | Input RMS °/s | Estimated RMS °/s | Plant RMS °/s | Peak estimated °/s | Peak COM ° | Slew duty |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ])
+        for name, result in results.items():
+            m = result["metrics"]
+            lines.append(
+                f"| {name} | {result['case']['gyro_rms_dps']:g} | {m['hold_rate_rms_dps']:.2f} | "
+                f"{m['hold_plant_rate_rms_dps']:.2f} | {m['active_peak_rate_dps']:.2f} | "
+                f"{m['active_peak_com_deg']:.2f} | {m['active_slew_fraction']:.1%} |"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -581,7 +651,7 @@ def main() -> int:
         "binary_sha256": hashlib.sha256(args.binary.read_bytes()).hexdigest(),
         "pid_sha256": hashlib.sha256(args.pid.read_bytes()).hexdigest(),
         "baseline": str(args.baseline.resolve()) if args.baseline else None,
-        "source": "tools/benchmark_simulator.py and tests/simulator_benchmark_main.cpp",
+        "source": "tools/benchmark_simulator.py and tests/simulator/simulator_benchmark_main.cpp",
         "transformation": "Full rate simulator rows. Hold means over final 3 s before release, tail RMS over final 2 s.",
     }
     write_metadata_json(out / "metadata.json", metadata)

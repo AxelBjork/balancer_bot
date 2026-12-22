@@ -40,7 +40,7 @@ The maintained nominal values used by the simulator's common plant are:
 | nominal chassis damping | `1 N s/m` |
 
 The authoritative code constants are in
-[`HardwareNominal`](../../tests/simulator/balancer_simulator.h). The `J`
+[`HardwareNominal`](../../tests/simulator/plant/balancer_simulator.h). The `J`
 value comes from the retained passive-pendulum measurement in
 [`20260722_pitch_inertia`](../../data/hardware_sessions/20260722_pitch_inertia/).
 That experiment was supported at the axle with the wheels held against motor
@@ -309,13 +309,24 @@ $$
 
 $$
 \theta_{drive}=\mathrm{atan2}(a_{cmd},g),\qquad
-\theta_{target}=\theta_{drive}+\theta_{COM}.
+\theta_{target}=\theta_{drive}+\theta_{trim,applied}.
 $$
 
-The optional velocity integral is bounded and uses anti-windup. The velocity loop
-adds fixed COM trim after limiting motion pitch. The attitude loop clamps their
-sum to the total pitch limit. With zero fixed trim, the velocity loop alone
-corrects drift from a small physical imbalance.
+The optional velocity integral is bounded and uses anti-windup. The 100 Hz
+velocity loop holds the motion pitch. Each 400 Hz balance tick adds the applied
+trim and clamps the sum to the total pitch limit.
+
+The manual `fixed_com_trim_deg` setting is the signed body pitch that places
+the COM over the axle. On arming, the controller starts with measured pitch
+clamped between zero and that setting. This applies the full trim immediately
+when the estimate is already at equilibrium. With a cold IMU the estimate
+starts at zero. The remaining trim and live changes approach the configured
+value at up to the estimator's maximum gravity correction rate (7.85°/s).
+The controller never learns or changes the configured trim.
+
+The 7–11° chassis rotation compensation window measures lean from the
+configured equilibrium. Fallover and brace gates use physical chassis pitch.
+The IMU mounting calibration is independent of COM trim.
 
 The v12 configuration and telemetry layouts retain the retired learning fields.
 File loads and runtime overrides require `adaptive_com_trim_enabled = 0`.
@@ -367,6 +378,6 @@ The linearized audit is run with:
 ```
 
 Controller equations and reset paths are covered by
-[`tests/control_loop_test.cpp`](../../tests/control_loop_test.cpp). Do not use
+[`tests/unit/control_loop_test.cpp`](../../tests/unit/control_loop_test.cpp). Do not use
 this page's compact equations as permission to change simulator physics or to
 select hardware gains.

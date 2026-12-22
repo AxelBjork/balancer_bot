@@ -19,8 +19,8 @@
 
 #include "messages/types.h"
 #include "services/main/config.h"
-#include "simulator/simulator_runner.h"
-#include "simulator/tuner_support.h"
+#include "simulator/evaluation/simulator_runner.h"
+#include "simulator/evaluation/tuner_support.h"
 
 namespace {
 
@@ -1181,13 +1181,14 @@ Candidate evaluate_candidate(size_t id, size_t round, const Gains& gains, Search
     const auto metrics = calculate_tuning_metrics(result);
     std::vector<double> commands;
     commands.reserve(result.rows.size());
-    for (const auto& row : result.rows) commands.push_back(std::abs(row.u_sps));
+    for (const auto& row : result.rows) commands.push_back(std::abs(row.controller.u_sps));
     const double peak_command = commands.empty() ? 0.0
                                                   : *std::max_element(commands.begin(), commands.end());
-    const bool trim_trusted = !result.rows.empty() && result.rows.back().trim_trusted > 0.5;
-    const double final_trim_deg = result.rows.empty() ? 0.0 : result.rows.back().com_trim_deg;
+    const bool trim_trusted = false;
+    const double final_trim_deg =
+        result.rows.empty() ? 0.0 : result.rows.back().controller.active_pid.fixed_com_trim_deg;
     const double expected_trim_deg =
-        -scenario.plant.com_angle_offset_rad * 180.0 / 3.14159265358979323846;
+        units::rad_to_deg(-scenario.plant.com_angle_offset_rad);
     std::vector<std::string> failures;
     const bool good = case_is_good(stage, result, metrics, failures);
     candidate.score += case_cost(stage, result, metrics);
@@ -1703,72 +1704,80 @@ void write_timeline_csv(const std::filesystem::path& path, const SimulatorRunRes
             "stepper_electrical_cycle_slipped_right\n";
   output << std::setprecision(12);
   for (const auto& row : result.rows) {
-    output << row.sim_time_s << ',' << row.user_velocity_mps << ',' << row.reference_velocity_mps
-           << ',' << row.reference_acceleration_mps2 << ',' << row.reference_jerk_mps3 << ','
-           << row.plant_velocity << ',' << row.velocity_feedback_estimate_mps << ','
-           << row.plant_position << ',' << row.velocity_error_mps << ','
-           << row.velocity_feedback_acceleration_mps2 << ','
-           << row.velocity_p_acceleration_mps2 << ',' << row.velocity_i_acceleration_mps2 << ','
-           << row.velocity_integral_state_mps_s << ',' << row.acceleration_raw_mps2 << ','
-           << row.acceleration_cmd_mps2 << ',' << row.drive_pitch_target_deg << ','
-           << row.drive_feedforward_sps << ',' << row.balance_correction_sps << ','
-           << row.common_unclamped_sps << ',' << row.final_pitch_target_deg << ','
-           << row.plant_pitch_deg << ','
-           << row.plant_pitch_rate_dps << ',' << row.pitch_feedback_sps << ','
-           << row.pitch_rate_feedback_sps << ',' << row.pitch_accel_feedback_sps << ','
-           << row.u_sps << ',' << row.balance_unclamped_sps
-           << ',' << row.command_saturated << ',' << row.outer_acceleration_limited << ','
-           << row.outer_pitch_target_limited << ',' << row.velocity_integral_limited << ','
-           << row.velocity_anti_windup_active << ',' << row.active_outer_pitch_limit_deg << ','
-           << row.active_velocity_gain_per_s << ',' << row.active_velocity_i_gain_per_s2 << ','
-           << row.active_velocity_i_leak_time_s << ','
-           << row.active_velocity_i_acceleration_limit_mps2 << ',' << row.left_slewed_sps << ','
-           << row.right_slewed_sps << ',' << row.actuator_saturation_flags << ','
-           << row.phase_saturated << ',' << row.motor_force_saturated << ',' << row.missed_steps
-           << ',' << row.stepper_chassis_velocity_mps << ','
-           << row.stepper_actual_wheel_velocity_mps << ','
-           << row.stepper_electrical_phase_error_left_rad << ','
-           << row.stepper_electrical_phase_error_right_rad << ',' << row.stepper_torque_left_nm
-           << ',' << row.stepper_torque_right_nm << ',' << row.stepper_summed_torque_nm << ','
-           << row.stepper_current_a_left << ',' << row.stepper_current_b_left << ','
-           << row.stepper_current_a_right << ',' << row.stepper_current_b_right << ','
-           << row.stepper_back_emf_a_left << ',' << row.stepper_back_emf_b_left << ','
-           << row.stepper_back_emf_a_right << ',' << row.stepper_back_emf_b_right << ','
-           << row.stepper_voltage_saturated_left << ',' << row.stepper_voltage_saturated_right
-           << ',' << row.emitted_step_velocity_sps << ',' << row.synthetic_estimator_velocity_sps
-            << ',' << row.controller_feedback_velocity_sps
-           << ',' << row.stepper_wheel_surface_velocity_mps
-           << ',' << row.stepper_chassis_ground_velocity_mps
-           << ',' << row.stepper_wheel_angle_left_rad
-           << ',' << row.stepper_wheel_angle_right_rad
-           << ',' << row.stepper_wheel_angular_velocity_left_rad_s
-           << ',' << row.stepper_wheel_angular_velocity_right_rad_s
-           << ',' << row.stepper_slip_velocity_mps
-           << ',' << row.stepper_accumulated_slip_distance_m
-           << ',' << row.stepper_wheel_acceleration_mps2
-           << ',' << row.stepper_requested_contact_force_n
-           << ',' << row.stepper_actual_contact_force_n
-           << ',' << row.stepper_traction_limit_n
-           << ',' << row.stepper_traction_utilization
-           << ',' << row.stepper_requested_contact_force_left_n
-           << ',' << row.stepper_requested_contact_force_right_n
-           << ',' << row.stepper_actual_contact_force_left_n
-           << ',' << row.stepper_actual_contact_force_right_n
-           << ',' << row.stepper_traction_limit_left_n
-           << ',' << row.stepper_traction_limit_right_n
-           << ',' << row.stepper_traction_saturated
-           << ',' << row.stepper_contact_sticking
-           << ',' << row.stepper_static_contact_active
-           << ',' << row.stepper_unwrapped_electrical_phase_error_left_rad
-           << ',' << row.stepper_unwrapped_electrical_phase_error_right_rad
-           << ',' << row.stepper_field_rotor_relative_velocity_left_rad_s
-           << ',' << row.stepper_field_rotor_relative_velocity_right_rad_s
-           << ',' << row.stepper_electrical_cycle_index_left
-           << ',' << row.stepper_electrical_cycle_index_right
-           << ',' << row.stepper_accumulated_electrical_cycle_slips_left
-           << ',' << row.stepper_accumulated_electrical_cycle_slips_right
-           << ',' << row.stepper_electrical_cycle_slipped_left
-           << ',' << row.stepper_electrical_cycle_slipped_right
+    const auto& motion = row.controller.motion;
+    const auto& attitude = row.controller.attitude;
+    const auto& pid = row.controller.active_pid;
+    const auto& balance = row.controller.balance;
+    const auto& extras = row.sim_controller;
+    const auto& stepper = row.diagnostics.stepper;
+    const auto& drive = row.diagnostics.drive;
+    output << row.sim_time_s << ',' << motion.user_velocity_mps
+           << ',' << motion.reference_velocity_mps << ',' << motion.reference_acceleration_mps2
+           << ',' << motion.reference_jerk_mps3 << ',' << row.plant.velocity_mps
+           << ',' << motion.velocity_feedback_estimate_mps << ',' << row.plant.position_m
+           << ',' << motion.velocity_error_mps << ',' << motion.velocity_feedback_acceleration_mps2
+           << ',' << motion.velocity_p_acceleration_mps2
+           << ',' << motion.velocity_i_acceleration_mps2
+           << ',' << motion.velocity_integral_state_mps_s << ',' << motion.acceleration_raw_mps2
+           << ',' << motion.acceleration_cmd_mps2 << ',' << attitude.drive_pitch_target_deg
+           << ',' << extras.drive_feedforward_sps << ',' << extras.balance_correction_sps
+           << ',' << extras.common_unclamped_sps << ',' << attitude.final_pitch_target_deg
+           << ',' << row.plant.pitch_deg << ',' << row.plant.pitch_rate_dps
+           << ',' << balance.pitch_feedback_sps << ',' << balance.pitch_rate_feedback_sps
+           << ',' << balance.pitch_accel_feedback_sps << ',' << row.controller.u_sps
+           << ',' << balance.balance_unclamped_sps << ',' << row.command_saturated
+           << ',' << motion.outer_acceleration_limited << ',' << motion.outer_pitch_target_limited
+           << ',' << motion.velocity_integral_limited << ',' << motion.velocity_anti_windup_active
+           << ',' << pid.outer_pitch_limit_deg
+           << ',' << pid.velocity_gain_per_s
+           << ',' << pid.velocity_i_gain_per_s2
+           << ',' << pid.velocity_i_leak_time_s
+           << ',' << pid.velocity_i_acceleration_limit_mps2
+           << ',' << row.motors.left_slewed_sps << ',' << row.motors.right_slewed_sps
+           << ',' << row.motors.actuator_saturation_flags << ',' << drive.phase_saturated
+           << ',' << drive.motor_force_saturated << ',' << drive.missed_steps
+           << ',' << stepper.chassis_velocity_mps << ',' << stepper.actual_wheel_velocity_mps
+           << ',' << stepper.left.phase.electrical_phase_error_rad
+           << ',' << stepper.right.phase.electrical_phase_error_rad
+           << ',' << stepper.left.wheel.torque_nm << ',' << stepper.right.wheel.torque_nm
+           << ',' << stepper.summed_torque_nm << ',' << stepper.left.electrical.current_a
+           << ',' << stepper.left.electrical.current_b << ',' << stepper.right.electrical.current_a
+           << ',' << stepper.right.electrical.current_b << ',' << stepper.left.electrical.back_emf_a
+           << ',' << stepper.left.electrical.back_emf_b
+           << ',' << stepper.right.electrical.back_emf_a
+           << ',' << stepper.right.electrical.back_emf_b
+           << ',' << stepper.left.electrical.voltage_saturated
+           << ',' << stepper.right.electrical.voltage_saturated
+           << ',' << row.velocity.emitted_step_velocity_sps
+           << ',' << row.velocity.synthetic_estimator_velocity_sps
+           << ',' << row.velocity.controller_feedback_velocity_sps
+           << ',' << stepper.wheel_surface_velocity_mps
+           << ',' << stepper.chassis_ground_velocity_mps
+           << ',' << stepper.left.wheel.wheel_angle_rad
+           << ',' << stepper.right.wheel.wheel_angle_rad
+           << ',' << stepper.left.wheel.wheel_angular_velocity_rad_s
+           << ',' << stepper.right.wheel.wheel_angular_velocity_rad_s
+           << ',' << stepper.slip_velocity_mps << ',' << stepper.accumulated_slip_distance_m
+           << ',' << stepper.wheel_acceleration_mps2 << ',' << stepper.requested_contact_force_n
+           << ',' << stepper.actual_contact_force_n << ',' << stepper.traction_limit_n
+           << ',' << stepper.traction_utilization
+           << ',' << stepper.left.wheel.requested_contact_force_n
+           << ',' << stepper.right.wheel.requested_contact_force_n
+           << ',' << stepper.left.wheel.actual_contact_force_n
+           << ',' << stepper.right.wheel.actual_contact_force_n
+           << ',' << stepper.left.wheel.traction_limit_n
+           << ',' << stepper.right.wheel.traction_limit_n << ',' << stepper.traction_saturated
+           << ',' << stepper.contact_sticking << ',' << stepper.static_contact_active
+           << ',' << stepper.left.phase.unwrapped_electrical_phase_error_rad
+           << ',' << stepper.right.phase.unwrapped_electrical_phase_error_rad
+           << ',' << stepper.left.phase.field_rotor_relative_velocity_rad_s
+           << ',' << stepper.right.phase.field_rotor_relative_velocity_rad_s
+           << ',' << stepper.left.phase.electrical_cycle_index
+           << ',' << stepper.right.phase.electrical_cycle_index
+           << ',' << stepper.left.phase.accumulated_electrical_cycle_slips
+           << ',' << stepper.right.phase.accumulated_electrical_cycle_slips
+           << ',' << stepper.left.phase.electrical_cycle_slipped
+           << ',' << stepper.right.phase.electrical_cycle_slipped
            << '\n';
   }
 }

@@ -79,7 +79,7 @@ python3 tools/measure_pitch_inertia.py data/server/telemetry_YYYYMMDD-HHMMSS_00.
 It reports a robust median period and its spread. If you have an unassisted amplitude-decay
 measurement, pass its natural-log decrement per period with `--log-decrement`; do not infer
 damping from a manually assisted capture. The retained 2026-07-22 result is provisional and does
-not by itself authorize changing [`HardwareNominal`](../tests/simulator/balancer_simulator.h). Only
+not by itself authorize changing [`HardwareNominal`](../tests/simulator/plant/balancer_simulator.h). Only
 after a separately reviewed, lower-friction measurement should that value be updated; restore the
 normal configuration and verify the build before balancing.
 

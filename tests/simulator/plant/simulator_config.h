@@ -72,6 +72,9 @@ struct StepperPhysics {
   // acts on rotor velocity relative to the chassis.
   double rotating_inertia_kg_m2_per_motor = 0.0;
   double motor_relative_damping_nm_s_per_rad = 0.0;
+  // Grounded stepper airgap/field-slip damping (acts on omega_field - omega_rotor)
+  // that damps the ~62 Hz coupled phase mode without adding steady rolling drag.
+  double phase_relative_damping_nm_s_per_rad = 0.0;
   double current_limit_a = 1.065;
   double bus_voltage_v = 11.1;
 };

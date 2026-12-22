@@ -52,14 +52,11 @@ ISM330DHCX IIO accelerometer ─┐
                              ├─ scale, synchronize, fixed axis map
 ISM330DHCX IIO gyroscope ────┘
 
-gyro: ISM330 LPF1 (140 Hz @ 833 Hz) ── 26.9 Hz notch ── 33.4 Hz notch ──┐
-                                                         ├─ integrate one dt ── bounded correction ── pitch
-mapped acceleration ── 2-pole LPF ── optional lever-arm correction ── atan2 ── gravity pitch
-
-controller-facing pitch rate: mapped gyro ── 26.9 Hz / 14 Hz notch ── 33.4 Hz / 32 Hz notch
-
-                                      ├──────────────────────────────── pitch rate
-                                      └─ derivative ── LPF ─────────── pitch acceleration
+mapped gyro ── ISM330 LPF1 ── pitch gyro notches ──┬─ pitch rate
+                                                  ├─ derivative ── LPF ── pitch acceleration
+                                                  └─ integration ── bounded correction ── pitch
+                                                                          ↑
+mapped acceleration ── 2-pole LPF ── optional lever-arm correction ── gravity pitch
 ```
 
 The production filter configuration is:
@@ -68,12 +65,12 @@ The production filter configuration is:
 | --- | --- | ---: |
 | Accelerometer | PX4 two-pole low-pass | 15 Hz |
 | ISM330 gyro LPF1 | Chip-side digital low-pass, enabled at 833 Hz | 140 Hz |
-| Pitch gyro rate | Two locked software notches | 26.9 Hz / 14 Hz (Q≈1.92) and 33.4 Hz / 32 Hz (Q≈1.04) |
+| Pitch gyro rate | Fixed notches, center / bandwidth | 26.9 / 10 Hz, 33.4 / 25 Hz, 14 / 4 Hz |
 | Pitch gyro derivative | Derivative followed by low-pass | 10 Hz |
 | Gravity attitude correction | Circular complementary correction | 0.5 Hz, ±2.5° innovation |
 
 The production IMU filter values are compiled constants in `Config`, not PID-file or runtime
-estimator parameters. The two notch coefficients are initialized once when the estimator is
+estimator parameters. The notch coefficients are initialized once when the estimator is
 constructed. Timestamp-dependent derivative alpha is still refreshed per sample so normal sample
 timing jitter retains its existing behavior; its fixed 10 Hz time constant is calculated once.
 
@@ -90,18 +87,22 @@ Changes must be supported by measured noise and phase and group-delay results.
 
 ### Exact rate-filter response reference
 
-The controller-facing rate signal is the cascade of a 26.9 Hz / 14 Hz notch and a
-33.4 Hz / 32 Hz notch. No additional rate-conditioning stage is applied in software.
-The response is evaluated at the implemented 833 Hz sample rate from the generated
-biquad coefficients.
-Group delay is calculated analytically as `-Im((dH/dw)/H) / Fs`, not inferred from a
-phase-delay approximation.
+The gyro samples used for both pitch prediction and rate feedback pass through
+the same three notches. The table covers the software filters at 833 Hz and
+excludes sensor, transport and actuator delays. The latency tests evaluate
+the implemented float coefficients and calculate group delay analytically
+as `-Im((dH/dw)/H) / Fs`.
 
-| Frequency | Gain / phase / group delay |
-| ---: | --- |
-| 2 Hz | −0.0213 dB / −5.567° / 7.785 ms |
-| 5 Hz | −0.1381 dB / −14.176° / 8.223 ms |
-| 10 Hz | −0.6340 dB / −30.350° / 10.005 ms |
+| Frequency | Gain | Phase | Phase delay | Group delay |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 Hz | −0.0198 dB | −6.583° | 9.144 ms | 9.322 ms |
+| 5 Hz | −0.1390 dB | −17.378° | 9.654 ms | 10.983 ms |
+| 10 Hz | −1.0663 dB | −45.705° | 12.696 ms | 25.167 ms |
+
+The previous pair of notches had 7.88 ms phase delay at 5 Hz and 10.00 ms
+group delay at 10 Hz. The added group delay near the 14 Hz notch makes
+9–11 Hz a priority for hardware checks. These numbers alone cannot establish
+closed-loop stability.
 
 The repository already vendors suitable PX4 primitives:
 
@@ -214,14 +215,25 @@ Motor feedback must not be routed into the IMU service to conceal this ambiguity
 
 ## Motor Vibration and Notch Filtering
 
-A notch filter should not be enabled merely because motor vibration is suspected.
-Stepper excitation can move with step rate and can contain several harmonics, so a
-fixed notch may help at one speed and do little at another. The current production
-notches are an evidence-backed exception: recent hardware captures show repeatable
-rate bands near 26.9 Hz and 33.4 Hz, so the controller-facing path uses 26.9 Hz / 14 Hz
-and 33.4 Hz / 32 Hz notches after the ISM330's chip-side 140 Hz LPF1.
+The [vibration sweep](../testing/simulator_behavioral_matrix.md#isolated-gyro-vibration-sweep)
+documents the signed motion windows and measured gyro bands from run 3544156831.
+A 14 Hz notch targets the strong 11–17 Hz band during rough travel. The two
+higher notches retain their original centers. Narrowing their bandwidths limits
+phase delay at 5 Hz. The response tests require at least 15 dB of rejection
+at 25.9, 27.9, 32.4 and 34.4 Hz.
 
-Before adding a notch:
+The electrical simulator also checks a two-second burst during ±0.4 m/s
+travel. Five equal-power tones from 11 to 18 Hz have fixed random phases,
+30°/s nominal combined RMS, and 100 ms raised-cosine edges. The regression
+checks actual chassis motion during and after the burst, estimated rate,
+motor limiting and speed tracking. The capture contains closed-loop motion,
+so the 14 Hz component could include harmonics of slower rocking. The new
+filter still needs hardware validation. In particular, check for growth
+around 11–12 Hz and 22 Hz. Separate ±0.4 m/s sweeps with 60°/s RMS tones
+showed increased chassis motion at those frequencies even as the response
+at 14 Hz improved.
+
+To confirm the mechanical source of a candidate mode on hardware,
 
 1. capture controller-disabled IMU data with the robot restrained;
 2. measure spectra with motors de-energized and at several fixed positive and negative
@@ -229,7 +241,7 @@ Before adding a notch:
 3. identify a narrow, repeatable peak that remains inside a useful notch range; and
 4. measure the resulting attenuation and phase effect on the pitch-control band.
 
-The production implementation supports two fixed notches. Dynamic notch tracking,
+The production implementation uses three fixed notches. Dynamic notch tracking,
 FFT-based adaptation, and motor-command coupling are out of scope.
 Mechanical vibration reduction remains preferable when practical.
 

@@ -10,9 +10,9 @@
 #include <vector>
 
 #include "services/main/config.h"
-#include "simulator/simulator_runner.h"
-#include "simulator/tuner_support.h"
-#include "simulator/simulator_timeline.h"
+#include "simulator/evaluation/simulator_runner.h"
+#include "simulator/evaluation/tuner_support.h"
+#include "simulator/runtime/simulator_timeline.h"
 
 namespace {
 
@@ -44,10 +44,10 @@ void write_variant_metrics(std::ofstream& output, const Variant& variant,
   double pitch_error_abs_sum = 0.0;
   size_t steady_count = 0;
   for (const auto& row : result.rows) {
-    if (std::abs(row.reference_velocity_mps) < 0.25) continue;
-    drive_feedforward_sum += row.drive_feedforward_sps;
-    balance_correction_abs_sum += std::abs(row.balance_correction_sps);
-    pitch_error_abs_sum += std::abs(row.pitch_error_deg);
+    if (std::abs(row.controller.motion.reference_velocity_mps) < 0.25) continue;
+    drive_feedforward_sum += row.sim_controller.drive_feedforward_sps;
+    balance_correction_abs_sum += std::abs(row.sim_controller.balance_correction_sps);
+    pitch_error_abs_sum += std::abs(row.controller.attitude.pitch_error_deg);
     ++steady_count;
   }
   const double steady_scale = steady_count > 0 ? 1.0 / static_cast<double>(steady_count) : 0.0;

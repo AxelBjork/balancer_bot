@@ -33,7 +33,8 @@ namespace fs = std::filesystem;
 
 namespace {
 constexpr double kExpectedAccelScale = 0.000598205;
-constexpr double kExpectedGyroScale  = 0.000152716;
+// +/-500 deg/s nominal (17.5 mdps/LSB; exact st_lsm6dsx IIO_DEGREE_TO_RAD entry).
+constexpr double kExpectedGyroScale  = 0.000305432;
 constexpr const char* kTriggerName = "imu833";
 
 // ISM330DHCX register map.  LPF1 is not exposed by the mainline

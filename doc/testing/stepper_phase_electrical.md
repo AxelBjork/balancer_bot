@@ -175,7 +175,7 @@ $\ddot{\theta}\approx-25.272\ \mathrm{rad/s^2}$ (inward).
 These values are derived verification anchors, not separately owned plant
 parameters. They are enforced by
 `SimulatorRunnerTest.ElectricalTractionUsesCoupledContactForceAtLargePitch` in
-[`tests/simulator_runner_test.cpp`](../../tests/simulator_runner_test.cpp).
+[`tests/simulator/tests/simulator_runner_test.cpp`](../../tests/simulator/tests/simulator_runner_test.cpp).
 
 ## Source of truth
 

@@ -9,6 +9,7 @@
 #include <lib/mathlib/math/filter/NotchFilter.hpp>
 
 #include "messages/types.h"
+#include "services/main/config.h"
 
 namespace imu_pitch_detail {
 
@@ -32,17 +33,12 @@ class ImuPitchEstimator {
   using TimePoint = std::chrono::steady_clock::time_point;
 
   struct Settings {
-    struct GyroNotch {
-      double center_hz{0.0};
-      double bandwidth_hz{0.0};
-    };
-
     double sample_hz{0.0};
     double accel_lpf_hz{0.0};
     double gyro_derivative_lpf_hz{0.0};
     double attitude_correction_hz{0.0};
     double gravity_innovation_limit_rad{0.0};
-    std::array<GyroNotch, 2> gyro_notches{};
+    std::array<Config::GyroNotch, Config::imu_gyro_notches.size()> gyro_notches{};
     double max_sample_gap_periods{0.0};
     double imu_height_m{0.0};
     double specific_force_min_mps2{0.0};
@@ -72,7 +68,7 @@ class ImuPitchEstimator {
   Settings settings_;
   math::LowPassFilter2p<float> accel_x_lpf_;
   math::LowPassFilter2p<float> accel_z_lpf_;
-  std::array<math::NotchFilter<float>, 2> gyro_y_notches_;
+  std::array<math::NotchFilter<float>, Config::imu_gyro_notches.size()> gyro_y_notches_;
   const float gyro_derivative_time_constant_s_;
   FilteredDerivative<float> gyro_y_derivative_;
   TimePoint last_timestamp_{};

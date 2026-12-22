@@ -67,195 +67,190 @@ struct DOC_DESC("Wheel speed targets emitted by the controller in steps per seco
   double right_sps;
 };
 
+// Logical telemetry groups. Double precision matches the controller state
+// directly so C++ and Python share exact values without narrowing casts.
+// Field names also serve as flat capture column names.
+struct ImuTelemetryPayload {
+  double raw_acc_pitch_deg;
+  double fused_pitch_deg;
+  double gyro_pitch_rate_dps;
+  double filtered_pitch_rate_dps;
+};
+
+struct MotorTelemetryPayload {
+  double left_target_sps;
+  double right_target_sps;
+  double left_slewed_sps;
+  double right_slewed_sps;
+  double motor_update_dt_ms;
+  double motor_feedback_age_ms;
+  int64_t left_actual_steps;
+  int64_t right_actual_steps;
+  uint32_t actuator_saturation_flags;
+};
+
+struct AttitudeTelemetryPayload {
+  double pitch_deg;
+  double pitch_rate_dps;
+  double drive_pitch_target_deg;
+  double final_pitch_target_deg;
+  double pitch_target_unclamped_deg;
+  double pitch_error_deg;
+  uint8_t pitch_target_limit_reason;
+};
+
+struct ObserverTelemetryPayload {
+  double raw_completed_velocity_sps;
+  double corrected_axle_velocity_sps;
+  double velocity_control_sps;
+  double completed_step_acceleration_sps2;
+};
+
+struct BalanceTelemetryPayload {
+  double pitch_feedback_sps;
+  double pitch_rate_feedback_sps;
+  double pitch_accel_feedback_sps;
+  double balance_unclamped_sps;
+};
+
+struct MotionTelemetryPayload {
+  double user_velocity_mps;
+  double reference_velocity_mps;
+  double reference_acceleration_mps2;
+  double reference_jerk_mps3;
+  double velocity_feedback_estimate_mps;
+  double velocity_error_mps;
+  double velocity_p_acceleration_mps2;
+  double velocity_i_acceleration_mps2;
+  double velocity_integral_state_mps_s;
+  double velocity_feedback_acceleration_mps2;
+  double acceleration_raw_mps2;
+  double acceleration_cmd_mps2;
+  bool velocity_feedback_valid;
+  bool planner_acceleration_limited;
+  bool planner_jerk_limited;
+  bool velocity_integral_limited;
+  bool velocity_anti_windup_active;
+  bool outer_acceleration_limited;
+  bool outer_pitch_target_limited;
+};
+
 struct DOC_DESC(
     "Detailed controller telemetry streamed to the active UDP runtime peer and used by the "
-    "telemetry "
-    "server for logging and live visibility. "
+    "telemetry server for logging and live visibility. "
     "Actuator saturation bit 0 is left slew limiting and bit 1 is right slew limiting. "
-    "Retired COM learning diagnostics are zero. ComTrimLearningBlockReason describes "
-    "trim_learning_block_reason in archived captures.")
+    "`active_pid` carries the active `ConfigPidValuesPayload` with `pitch_rate_gain` set to "
+    "the effective gain including any chassis-rotation feedforward.")
     SystemTelemetryPayload {
   uint32_t run_id;
   uint32_t controller_fault_flags;
   uint32_t controller_saturation_flags;
   uint64_t imu_timestamp_us;
-  float t_sec;
-  float age_ms;
-  float pitch_deg;
-  float pitch_rate_dps;
-  float raw_acc_pitch_deg;
-  float fused_pitch_deg;
-  float gyro_pitch_rate_dps;
-  float filtered_pitch_rate_dps;
-  float u_sps;
-  float turn_sps;
-  float nominal_acceleration_mps2;
-  float raw_completed_velocity_sps;
-  float corrected_axle_velocity_sps;
-  float velocity_damping_acceleration_mps2;
-  float com_trim_deg;
-  float pitch_error_deg;
-  float pitch_sp_deg;
-  float left_target_sps;
-  float right_target_sps;
-  float left_slewed_sps;
-  float right_slewed_sps;
-  float motor_update_dt_ms;
-  float motor_feedback_age_ms;
-  int32_t left_actual_steps;
-  int32_t right_actual_steps;
-  uint32_t actuator_saturation_flags;
-  bool command_saturated;
-  bool actuator_fault;
-  uint8_t trim_learning_enabled;
-  uint8_t trim_learning_block_reason;
-  uint16_t trim_learning_reserved;
-  float pitch_feedback_sps;
-  float pitch_rate_feedback_sps;
-  float pitch_accel_feedback_sps;
-  float velocity_pitch_target_deg;
-  float balance_unclamped_sps;
-  float active_pitch_gain_sps_per_rad;
-  float active_pitch_rate_gain_sps_per_rad_s;
-  float active_pitch_accel_gain_sps_per_rad_s2;
-  float active_velocity_pitch_gain_rad_per_sps;
-  float active_velocity_control_cutoff_hz;
-  float active_velocity_observer_cutoff_hz;
-  float active_com_trim_gain_deg_per_sps_s;
-  float active_com_trim_limit_deg;
-  float active_accel_lpf_hz;
-  float active_gyro_derivative_lpf_hz;
-  uint64_t active_config_generation;
-  // Outer-loop authority and COM acquisition diagnostics appended after the
-  // established telemetry payload for compatibility with older readers.
-  float velocity_pitch_request_unclamped_deg;
-  float velocity_pitch_request_limited_deg;
-  float pitch_target_unclamped_deg;
-  float active_velocity_pitch_limit_deg;
-  float trim_quiet_rate_rms_dps;
-  bool velocity_authority_limited;
-  bool trim_trusted;
-  bool trim_learning_allowed;
-  uint8_t pitch_target_limit_reason;
-  float velocity_control_sps;
-  float completed_step_acceleration_sps2;
-  // Source-side timing metadata is appended so the dashboard can distinguish
-  // sender pauses, transport loss, and receiver-side bursts. packet_seq is
-  // assigned when the controller produces a telemetry payload; it therefore
-  // also exposes packets coalesced or dropped by the transport boundary.
   uint64_t packet_seq;
   uint64_t loop_seq;
   uint64_t sender_monotonic_ns;
-  // Canonical SI velocity-reference outer-loop telemetry. These fields are
-  // appended so existing payload offsets remain stable for older readers.
-  float user_velocity_mps;
-  float reference_velocity_mps;
-  float reference_acceleration_mps2;
-  float velocity_feedback_estimate_mps;
-  float velocity_error_mps;
-  float velocity_feedback_acceleration_mps2;
-  float acceleration_raw_mps2;
-  float acceleration_cmd_mps2;
-  float drive_pitch_target_deg;
-  float fixed_com_trim_deg;
-  bool velocity_feedback_valid;
-  bool velocity_feedback_active;
-  bool outer_acceleration_limited;
-  bool outer_pitch_target_limited;
-  float active_drive_max_velocity_mps;
-  float active_drive_max_acceleration_mps2;
-  float active_drive_max_deceleration_mps2;
-  float active_velocity_gain_per_s;
-  float active_velocity_feedback_cutoff_hz;
-  float active_outer_pitch_limit_deg;
-  float active_fixed_com_trim_deg;
-  bool adaptive_com_trim_enabled;
-  bool legacy_outer_fields_valid;
-  // Revised jerk-limited planner and bounded leaky-integral diagnostics are
-  // appended to preserve all established wire offsets.
-  float reference_jerk_mps3;
-  float velocity_p_acceleration_mps2;
-  float velocity_i_acceleration_mps2;
-  float velocity_integral_state_mps_s;
-  float final_pitch_target_deg;
-  float active_planner_max_acceleration_mps2;
-  float active_planner_max_deceleration_mps2;
-  float active_planner_max_jerk_mps3;
-  float active_velocity_i_gain_per_s2;
-  float active_velocity_i_leak_time_s;
-  float active_velocity_i_acceleration_limit_mps2;
-  bool planner_acceleration_limited;
-  bool planner_jerk_limited;
-  bool velocity_integral_limited;
-  bool velocity_anti_windup_active;
+  uint64_t active_config_generation;
+  double t_sec;
+  double age_ms;
+  double u_sps;
+  double turn_sps;
+  bool command_saturated;
+  bool actuator_fault;
+  ImuTelemetryPayload imu;
+  MotorTelemetryPayload motors;
+  AttitudeTelemetryPayload attitude;
+  ObserverTelemetryPayload observer;
+  BalanceTelemetryPayload balance;
+  MotionTelemetryPayload motion;
+  ConfigPidValuesPayload active_pid;
+};
+
+struct SimPlantTelemetryPayload {
+  double plant_pitch_deg;
+  double plant_pitch_rate_dps;
+  double plant_position_m;
+  double plant_velocity_mps;
+  double external_force_n;
+  double external_com_bias_rad;
+  double x_ddot;
+  double theta_ddot;
+};
+
+struct SimDriveTelemetryPayload {
+  double target_wheel_velocity;
+  double actual_wheel_velocity;
+  double plant_velocity_error;
+  double f_cmd;
+  double f_app;
+  double phase_error_steps;
+  double missed_steps;
+  double traction_limit_n;
+  double motor_force_limit_n;
+  bool force_saturated;
+};
+
+struct SimMassScaleTelemetryPayload {
+  double total_mass_scale;
+  double first_mass_moment_scale;
+  double pitch_inertia_scale;
+};
+
+struct SimPhysicsTelemetryPayload {
+  double motor_max_force_n;
+  double motor_no_load_speed_mps;
+  double motor_velocity_damping;
+  double motor_tau_s;
+  double traction_coefficient;
+  double pitch_damping;
+  double cart_damping;
+  double phase_error_limit_steps;
+  double tire_stiffness_n_per_m;
+  double tire_damping_n_s_per_m;
+  double wheel_equivalent_mass_kg;
+  double stepper_current_limit_a;
+  double stepper_bus_voltage_v;
+};
+
+struct SimVelocityProvenancePayload {
+  double emitted_step_velocity_sps;
+  double synthetic_estimator_velocity_sps;
+  double controller_feedback_velocity_sps;
+};
+
+struct SimBraceTelemetryPayload {
+  double brace_pitch_deg;
+  double brace_penetration_deg;
+  double brace_torque_nm;
+  bool brace_enabled;
+  bool brace_contact_active;
+};
+
+struct SimRecoveryTelemetryPayload {
+  bool recovery_command_active;
+  bool fallover_inhibited;
+};
+
+struct SimStepperTelemetryPayload {
+  double stepper_traction_utilization;
+  double stepper_accumulated_slip_distance_m;
+  double stepper_summed_torque_nm;
+  uint32_t stepper_accumulated_cycle_slips_left;
+  uint32_t stepper_accumulated_cycle_slips_right;
+  bool stepper_voltage_saturated_left;
+  bool stepper_voltage_saturated_right;
 };
 
 struct SimulatorTelemetryPayload {
   SystemTelemetryPayload system;
   uint32_t seed;
-  float plant_pitch_deg;
-  float plant_pitch_rate_dps;
-  float plant_position_m;
-  float plant_velocity_mps;
-  float target_wheel_velocity;
-  float actual_wheel_velocity;
-  float plant_velocity_error;
-  float f_cmd;
-  float f_app;
-  float external_force_n;
-  float external_com_bias_rad;
-  float x_ddot;
-  float theta_ddot;
-  float phase_error_steps;
-  float missed_steps;
-  float traction_limit_n;
-  float motor_force_limit_n;
-  float total_mass_scale;
-  float pitch_inertia_scale;
-  float motor_max_force_n;
-  float motor_no_load_speed_mps;
-  float motor_velocity_damping;
-  float motor_tau_s;
-  float traction_coefficient;
-  float pitch_damping;
-  float cart_damping;
-  float phase_error_limit_steps;
-  float tire_stiffness_n_per_m;
-  float tire_damping_n_s_per_m;
-  float wheel_equivalent_mass_kg;
-  bool force_saturated;
-  // Simulator-only velocity provenance appended after the established plant
-  // diagnostics. The emitted rate is the physical MotorFeedback counter rate;
-  // the synthetic term is nonzero only for explicit estimator perturbation
-  // fixtures; the controller-facing rate is the resulting counter rate after
-  // that optional term is applied.
-  float emitted_step_velocity_sps;
-  float synthetic_estimator_velocity_sps;
-  float controller_feedback_velocity_sps;
-  // Simulator-only fallen-state support diagnostics. These are appended so
-  // existing simulator telemetry offsets remain stable for older readers.
-  bool brace_enabled;
-  bool brace_contact_active;
-  uint16_t brace_reserved;
-  float brace_pitch_deg;
-  float brace_penetration_deg;
-  float brace_torque_nm;
-  bool recovery_command_active;
-  bool fallover_inhibited;
-  uint16_t recovery_reserved;
-  // Electrical recovery acceptance diagnostics. These are simulator-only and
-  // appended so existing telemetry offsets remain stable.
-  float first_mass_moment_scale;
-  float stepper_current_limit_a;
-  float stepper_bus_voltage_v;
-  float stepper_traction_utilization;
-  float stepper_accumulated_slip_distance_m;
-  float stepper_summed_torque_nm;
-  uint32_t stepper_accumulated_cycle_slips_left;
-  uint32_t stepper_accumulated_cycle_slips_right;
-  bool stepper_voltage_saturated_left;
-  bool stepper_voltage_saturated_right;
-  uint16_t stepper_recovery_reserved;
+  SimPlantTelemetryPayload plant;
+  SimDriveTelemetryPayload drive;
+  SimMassScaleTelemetryPayload mass_scale;
+  SimPhysicsTelemetryPayload physics;
+  SimVelocityProvenancePayload velocity;
+  SimBraceTelemetryPayload brace;
+  SimRecoveryTelemetryPayload recovery;
+  SimStepperTelemetryPayload stepper;
 };
 
 struct DOC_DESC(
@@ -271,7 +266,7 @@ struct DOC_DESC(
   int64_t left_actual_steps;
   int64_t right_actual_steps;
   uint32_t actuator_saturation_flags;
-  uint8_t actuator_fault;
+  bool actuator_fault;
 };
 
 constexpr uint8_t kSimDisturbanceStep = 0;
@@ -282,18 +277,18 @@ inline constexpr std::size_t kMaxSimBraceRestEvents = 4;
 
 struct DOC_DESC("One deterministic joystick segment scheduled on the simulator timeline.")
     SimJoySegmentPayload {
-  double start_s;
-  double duration_s;
-  double forward;
-  double turn;
-  double forward_end;
-  double turn_end;
+  double start_s = 0.0;
+  double duration_s = 0.0;
+  double forward = 0.0;
+  double turn = 0.0;
+  double forward_end = 0.0;
+  double turn_end = 0.0;
 };
 
 struct DOC_DESC("One simulator-only event that places the plant onto a configured physical brace.")
     SimBraceRestEventPayload {
-  double start_s;
-  double pitch_deg;
+  double start_s = 0.0;
+  double pitch_deg = 67.0;
 };
 
 struct DOC_DESC(

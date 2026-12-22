@@ -11,13 +11,13 @@ class XboxController {
   XboxController& operator=(XboxController&&) noexcept;
 
   void update();
-  void setDeadzone(float dz);
+  void setDeadzone(double dz);
   void setAxisMap(int leftY_axis, int rightY_axis);
 
-  float leftX() const;
-  float rightX() const;
-  float leftY() const;
-  float rightY() const;
+  double leftX() const;
+  double rightX() const;
+  double leftY() const;
+  double rightY() const;
   bool isAvailable() const;
 
  private:

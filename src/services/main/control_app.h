@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cinttypes>
 #include <cstdio>
 #include <iostream>
 #include <optional>
@@ -74,21 +75,21 @@ inline void app_dispatcher(void* ctx, MsgId id, const void* payload) {
       if ((++telemetry_count % Config::kPrintEvery) == 0) {
         const ipc::SystemTelemetryPayload& p = unpack_payload<MsgId::SystemTelemetry>(payload);
         const bool motor_dt_warning =
-            p.motor_update_dt_ms > (1500.0f / static_cast<float>(Config::control_hz));
+            p.motors.motor_update_dt_ms > (1500.0 / Config::control_hz);
         std::printf(
             "t=%7.3f  th=%6.2f deg  dth=%7.2f dps  u=%6.0f%s  "
             "sp=%6.2f (%+5.2f/%+5.2f)  perr=%6.2f  v=%7.1f/%7.1f  "
-            "steps=(%d/%d)%s  trn=%6.0f\n",
-            static_cast<double>(p.t_sec), static_cast<double>(p.pitch_deg),
-            static_cast<double>(p.pitch_rate_dps), static_cast<double>(p.u_sps),
-            (std::abs(p.u_sps) >= 0.99f * static_cast<float>(kMaxSps)) ? "*" : "",
-            static_cast<double>(p.pitch_sp_deg),
-            static_cast<double>(p.velocity_feedback_acceleration_mps2),
-            static_cast<double>(p.fixed_com_trim_deg), static_cast<double>(p.pitch_error_deg),
-            static_cast<double>(p.reference_velocity_mps),
-            static_cast<double>(p.velocity_feedback_estimate_mps), p.left_actual_steps,
-            p.right_actual_steps, motor_dt_warning ? "  MOTOR_DT!" : "",
-            static_cast<double>(p.turn_sps));
+            "steps=(%" PRId64 "/%" PRId64 ")%s  trn=%6.0f\n",
+            p.t_sec, p.attitude.pitch_deg,
+            p.attitude.pitch_rate_dps, p.u_sps,
+            (std::abs(p.u_sps) >= 0.99 * kMaxSps) ? "*" : "",
+            p.attitude.final_pitch_target_deg,
+            p.motion.velocity_feedback_acceleration_mps2,
+            p.active_pid.fixed_com_trim_deg, p.attitude.pitch_error_deg,
+            p.motion.reference_velocity_mps,
+            p.motion.velocity_feedback_estimate_mps, p.motors.left_actual_steps,
+            p.motors.right_actual_steps, motor_dt_warning ? "  MOTOR_DT!" : "",
+            p.turn_sps);
       }
     }
   }
@@ -149,6 +150,17 @@ class ControlApp {
 
     app_bus.services.ins.stop();
     app_bus.services.ts.stop();
+    const auto tx = app_bus.services.udp.tx_stats();
+    std::cout << "UDP Bridge tx_stats: enqueued=" << tx.enqueued
+              << " coalesced=" << tx.coalesced
+              << " dropped=" << tx.dropped
+              << " no_peer=" << tx.no_peer
+              << " sends=" << tx.sends
+              << " eagain=" << tx.eagain
+              << " send_errors=" << tx.send_errors
+              << " max_enqueue_ns=" << tx.max_enqueue_ns
+              << " max_send_ns=" << tx.max_send_ns
+              << " queue_depth=" << tx.queue_depth << "\n";
     g_stop.store(true, std::memory_order_relaxed);
     return 0;
   }

@@ -10,7 +10,7 @@
 #include "fuzz_scenario_format.h"
 #include "fuzz_support.h"
 #include "messages/types.h"
-#include "simulator/simulator_runner.h"
+#include "simulator/evaluation/simulator_runner.h"
 
 namespace {
 
@@ -135,14 +135,14 @@ void fail_if_bad_stability(const SimulatorRunResult& result) {
   double max_abs_velocity_mps = 0.0;
   double max_abs_motor_sps = 0.0;
   for (const auto& row : result.rows) {
-    if (!std::isfinite(row.plant_pitch_deg) || !std::isfinite(row.plant_velocity) ||
-        !std::isfinite(row.left_sps) || !std::isfinite(row.right_sps)) {
+    if (!std::isfinite(row.plant.pitch_deg) || !std::isfinite(row.plant.velocity_mps) ||
+        !std::isfinite(row.motors.left_sps) || !std::isfinite(row.motors.right_sps)) {
       fail_stability("non-finite row");
     }
-    max_abs_velocity_mps = std::max(max_abs_velocity_mps, std::abs(row.plant_velocity));
-    max_abs_motor_sps =
-        std::max(max_abs_motor_sps, std::max(std::abs(row.left_sps), std::abs(row.right_sps)));
-    rail_samples += row.command_saturated >= 0.5 ? 1.0 : 0.0;
+    max_abs_velocity_mps = std::max(max_abs_velocity_mps, std::abs(row.plant.velocity_mps));
+    max_abs_motor_sps = std::max(
+        max_abs_motor_sps, std::max(std::abs(row.motors.left_sps), std::abs(row.motors.right_sps)));
+    rail_samples += row.motors.command_saturated ? 1.0 : 0.0;
   }
 
   const double rail_fraction = rail_samples / static_cast<double>(result.rows.size());

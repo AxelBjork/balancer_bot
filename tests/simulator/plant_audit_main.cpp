@@ -7,7 +7,7 @@
 #include <string>
 #include <string_view>
 
-#include "simulator/balancer_simulator.h"
+#include "simulator/plant/balancer_simulator.h"
 
 namespace {
 
